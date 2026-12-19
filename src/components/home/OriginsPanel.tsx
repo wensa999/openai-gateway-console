@@ -1,0 +1,358 @@
+import { useState } from "react"
+import { Activity, Boxes, Pencil, Plus, Trash2 } from "lucide-react"
+
+import { PanelCard } from "@/components/home/PanelCard"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import type { useHome } from "@/pages/Home/useHome"
+
+type OriginsPanelProps = { p: ReturnType<typeof useHome> }
+
+function Toggle({
+  checked,
+  onToggle,
+  label,
+  disabled,
+  title,
+}: {
+  checked: boolean
+  onToggle: () => void
+  label: string
+  disabled?: boolean
+  title?: string
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      title={title}
+      disabled={disabled}
+      onClick={onToggle}
+      className={cn(
+        "relative h-5 w-9 shrink-0 rounded-full border border-border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        checked ? "bg-primary" : "bg-background",
+        disabled && "cursor-not-allowed opacity-50",
+      )}
+    >
+      <span
+        className={cn(
+          "absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all",
+          checked ? "left-[18px] bg-primary-foreground" : "left-0.5 bg-muted-foreground",
+        )}
+      />
+    </button>
+  )
+}
+
+export function OriginsPanel({ p }: OriginsPanelProps) {
+  const [open, setOpen] = useState(true)
+  const [probeOpenId, setProbeOpenId] = useState("")
+
+  return (
+    <PanelCard
+      eyebrow="UPSTREAM"
+      title="上游与密钥"
+      aside={
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !prev)}
+            className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
+          >
+            {open ? "收起" : "展开"}
+          </button>
+          <Button type="button" size="sm" onClick={p.openOriginCreate}>
+            <Plus className="mr-1 h-3.5 w-3.5" />
+            添加上游
+          </Button>
+        </>
+      }
+    >
+      {!open ? null : p.origins.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-sm border border-dashed border-border bg-background px-4 py-10 text-center">
+          <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-primary/10 font-mono text-sm font-bold text-primary">
+            API
+          </div>
+          <p className="text-sm text-muted-foreground">
+            还没有上游。先填一个 OpenAI 兼容地址，再把密钥粘进来。
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={p.openOriginCreate}>
+            添加上游
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {p.origins.map((originRow) => {
+            const originKeys = p.keyRows.filter((row) => row.originId === originRow.id)
+            const enabledKeys = originKeys.filter((row) => row.enabled)
+            const live = p.liveOrigins.find((row) => row.id === originRow.id)
+            const cursorIndex = live ? live.cursorIndex : 0
+            const cursorKey = enabledKeys[cursorIndex]
+            const masterOn = originRow.enabled && enabledKeys.length > 0
+            const nodeCount = p.nodes.filter((row) => row.originId === originRow.id).length
+            const probe = p.probeResults[originRow.id]
+            const lampState = !originRow.enabled
+              ? "off"
+              : enabledKeys.length === 0
+                ? "degraded"
+                : probe && !probe.ok
+                  ? "degraded"
+                  : "online"
+
+            return (
+              <article
+                key={originRow.id}
+                className="rounded-sm border border-border bg-background p-3 transition-shadow hover:shadow-md"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full",
+                        lampState === "online"
+                          ? "bg-primary"
+                          : lampState === "degraded"
+                            ? "bg-muted-foreground"
+                            : "bg-destructive",
+                      )}
+                    />
+                    <div className="min-w-0">
+                      <h3 className="truncate font-display text-sm font-semibold text-foreground">
+                        {originRow.name}
+                      </h3>
+                      <p className="truncate font-mono text-xs text-muted-foreground">{originRow.base_url}</p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Toggle
+                      checked={masterOn}
+                      label="启用上游"
+                      disabled={originRow.enabled && enabledKeys.length === 0}
+                      title={
+                        !originRow.enabled
+                          ? "上游已停用，点一下恢复；密钥按各自开关状态生效"
+                          : enabledKeys.length === 0
+                            ? "所有密钥都已关闭，上游暂不参与调度；启用任意一把密钥或点「全部启用」即可恢复"
+                            : "启用 / 停用上游"
+                      }
+                      onToggle={() => void p.toggleOrigin(originRow.id, !originRow.enabled)}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => void p.removeOrigin(originRow.id)}
+                      aria-label="删除上游"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" className="font-mono text-xs">
+                    密钥 {originKeys.length}
+                  </Badge>
+                  {originRow.enabled && originKeys.length > 0 && enabledKeys.length === 0 ? (
+                    <>
+                      <Badge variant="outline" className="border-destructive/40 font-mono text-xs text-destructive">
+                        密钥全关
+                      </Badge>
+                      <button
+                        type="button"
+                        className="font-mono text-xs text-primary underline-offset-2 hover:underline"
+                        onClick={() => void p.enableOriginKeys(originRow.id)}
+                      >
+                        全部启用
+                      </button>
+                    </>
+                  ) : null}
+                  <Badge variant="outline" className="font-mono text-xs">
+                    节点 {nodeCount}
+                  </Badge>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    超时 {originRow.timeout_sec}s
+                  </Badge>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="ml-auto h-6 px-2 font-mono text-xs text-primary"
+                    disabled={p.probingId === originRow.id}
+                    onClick={() => void p.probeOrigin(originRow.id)}
+                  >
+                    <Activity className="mr-1 h-3 w-3" />
+                    {p.probingId === originRow.id ? "测活中…" : "测活"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 font-mono text-xs text-primary"
+                    onClick={() => p.setModelDrawerOriginId(originRow.id)}
+                  >
+                    <Boxes className="mr-1 h-3 w-3" />
+                    模型
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 font-mono text-xs text-primary"
+                    onClick={() => p.openOriginEditor(originRow.id)}
+                  >
+                    <Pencil className="mr-1 h-3 w-3" />
+                    编辑
+                  </Button>
+                </div>
+
+                {probe ? (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      aria-expanded={probeOpenId === originRow.id}
+                      onClick={() => setProbeOpenId((prev) => (prev === originRow.id ? "" : originRow.id))}
+                      className={cn(
+                        "w-full rounded-sm border px-2 py-1 text-left font-mono text-xs transition-colors",
+                        probe.ok
+                          ? "border-primary/40 bg-primary/5 text-primary"
+                          : "border-destructive/40 bg-destructive/5 text-destructive",
+                      )}
+                    >
+                      {probe.summary.total === 0
+                        ? "没有启用的密钥"
+                        : `测了 ${probe.summary.total} 把启用的 · ${probe.summary.ok} 通 ${probe.summary.failed} 败${
+                            probe.summary.fastestMs ? ` · 最快 ${probe.summary.fastestMs}ms` : ""
+                          }`}
+                      {probe.truncated ? ` · 仅测前 ${probe.summary.probed} 把` : ""}
+                      {!probe.truncated && originKeys.length > probe.summary.total
+                        ? ` · 共 ${originKeys.length} 把，关着的没测`
+                        : ""}
+                      <span className="ml-1 text-muted-foreground">
+                        {probeOpenId === originRow.id ? "收起明细" : "看明细"}
+                      </span>
+                    </button>
+
+                    {probeOpenId === originRow.id ? (
+                      <div className="mt-1 space-y-1">
+                        {probe.keys.length === 0 ? (
+                          <p className="rounded-sm border border-dashed border-border px-2 py-1.5 font-mono text-xs text-muted-foreground">
+                            该上游没有可测的启用密钥
+                          </p>
+                        ) : (
+                          probe.keys.map((item) => (
+                            <div
+                              key={item.keyId}
+                              className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate font-mono text-xs text-foreground">{item.masked}</span>
+                                <span
+                                  className={cn(
+                                    "shrink-0 rounded-sm px-1 font-mono text-xs",
+                                    item.ok
+                                      ? "bg-primary/10 text-primary"
+                                      : "bg-destructive/10 text-destructive",
+                                  )}
+                                >
+                                  {item.ok ? "通" : "败"}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {item.status ? `HTTP ${item.status}` : "无响应"} · {item.elapsedMs}ms
+                                </span>
+                                {!item.ok ? (
+                                  <button
+                                    type="button"
+                                    className="font-mono text-xs text-destructive underline-offset-2 hover:underline"
+                                    onClick={() => void p.toggleKey(item.keyId, false)}
+                                  >
+                                    停用
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                        {probe.keys.some((item) => !item.ok && item.error) ? (
+                          <p className="break-all font-mono text-xs text-destructive">
+                            {probe.keys.find((item) => !item.ok && item.error)?.error}
+                          </p>
+                        ) : null}
+                        <p className="font-mono text-xs text-muted-foreground">
+                          可用模型 {probe.modelCount} 个
+                          {probe.modelsNote ? ` · ${probe.modelsNote}` : ""}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className={cn("mt-2 space-y-1", !originRow.enabled && "opacity-50")}>
+                  {!originRow.enabled ? (
+                    <p className="rounded-sm border border-dashed border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground">
+                      上游已停用，下面这些密钥不参与调度（各自开关保持原样，恢复上游后照常生效）
+                    </p>
+                  ) : null}
+                  {originKeys.length === 0 ? (
+                    <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
+                      暂无密钥 · 点上方「添加上游」批量粘贴
+                    </p>
+                  ) : (
+                    originKeys.map((keyRow) => (
+                      <div
+                        key={keyRow.id}
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-sm border px-2 py-1.5",
+                          keyRow.id === cursorKey?.id
+                            ? "border-primary/40 bg-primary/5"
+                            : "border-border bg-card",
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
+                          {keyRow.id === cursorKey?.id ? (
+                            <span className="shrink-0 rounded-sm bg-primary px-1 font-mono text-xs text-primary-foreground">
+                              本轮
+                            </span>
+                          ) : null}
+                          {keyRow.fail_count > 0 ? (
+                            <span className="shrink-0 font-mono text-xs text-destructive">
+                              失败 {keyRow.fail_count}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-mono text-xs text-muted-foreground">{keyRow.req_count} 次</span>
+                          <Toggle
+                            checked={keyRow.enabled && originRow.enabled}
+                            label="启用密钥"
+                            disabled={!originRow.enabled}
+                            onToggle={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
+                          />
+                          <button
+                            type="button"
+                            className="text-muted-foreground transition-colors hover:text-destructive"
+                            onClick={() => void p.removeKey(keyRow.id)}
+                            aria-label="删除密钥"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </PanelCard>
+  )
+}

@@ -1,0 +1,315 @@
+import { useState } from "react"
+import { KeyRound, Plus, Trash2 } from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import { cn } from "@/lib/utils"
+import type { useHome } from "@/pages/Home/useHome"
+
+type OriginDrawerProps = { p: ReturnType<typeof useHome> }
+
+function headersToText(headers: Record<string, string> | null | undefined) {
+  if (!headers) return ""
+  return Object.keys(headers)
+    .map((key) => `${key}: ${headers[key]}`)
+    .join("\n")
+}
+
+function parseHeaders(raw: string) {
+  const out: Record<string, string> = {}
+  raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .forEach((line) => {
+      const idx = line.indexOf(":")
+      if (idx <= 0) return
+      const key = line.slice(0, idx).trim()
+      const value = line.slice(idx + 1).trim()
+      if (key) out[key] = value
+    })
+  return out
+}
+
+export function OriginDrawer({ p }: OriginDrawerProps) {
+  const editing = p.editingOrigin
+  const isEdit = Boolean(editing)
+
+  const [originName, setOriginName] = useState(editing?.name || "")
+  const [baseUrl, setBaseUrl] = useState(editing?.base_url || "https://api.openai.com/v1")
+  const [timeoutSec, setTimeoutSec] = useState(String(editing?.timeout_sec || 30))
+  const [headersText, setHeadersText] = useState(headersToText(editing?.headers))
+  const [bulkKeys, setBulkKeys] = useState("")
+  const [appendKeys, setAppendKeys] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  const keyLineCount = bulkKeys
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0).length
+
+  const poolKeys = editing ? p.keyRows.filter((row) => row.originId === editing.id) : []
+
+  const reset = () => {
+    setOriginName("")
+    setBaseUrl("https://api.openai.com/v1")
+    setTimeoutSec("30")
+    setHeadersText("")
+    setBulkKeys("")
+    setAppendKeys("")
+  }
+
+  const handleSubmit = async () => {
+    if (!originName.trim() || !baseUrl.trim()) return
+    setSubmitting(true)
+    const headers = parseHeaders(headersText)
+    if (isEdit && editing) {
+      await p.updateOrigin(editing.id, {
+        name: originName.trim(),
+        base_url: baseUrl.trim(),
+        timeout_sec: Number(timeoutSec) || 30,
+        headers,
+      })
+    } else {
+      const created = await p.createOrigin({
+        name: originName.trim(),
+        base_url: baseUrl.trim(),
+        timeout_sec: Number(timeoutSec) || 30,
+        headers,
+      })
+      if (created && bulkKeys.trim()) {
+        await p.addKeys(created.id, bulkKeys)
+      }
+    }
+    setSubmitting(false)
+    reset()
+  }
+
+  const handleAppendKeys = async () => {
+    if (!editing || !appendKeys.trim()) return
+    await p.addKeys(editing.id, appendKeys)
+    setAppendKeys("")
+  }
+
+  return (
+    <Dialog
+      open={p.originDrawerOpen}
+      onOpenChange={(open) => {
+        p.setOriginDrawerOpen(open)
+        if (!open) {
+          p.closeOriginDrawer()
+          reset()
+        }
+      }}
+    >
+      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+            {isEdit ? "EDIT UPSTREAM" : "NEW UPSTREAM"}
+          </p>
+          <DialogTitle className="font-display">{isEdit ? "编辑上游" : "添加上游"}</DialogTitle>
+          <DialogDescription>
+            {isEdit
+              ? "改完地址与超时后保存；下面可以启停、删除已有密钥，或继续追加新的密钥。"
+              : "填好 OpenAI 兼容地址，密钥支持整段多行粘贴，一次导入。"}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="origin-name" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+              名称
+            </label>
+            <Input
+              id="origin-name"
+              value={originName}
+              onChange={(event) => setOriginName(event.target.value)}
+              placeholder="例如：主力 OpenAI"
+              className="focus-visible:ring-primary"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="origin-url" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+              Base URL
+            </label>
+            <Input
+              id="origin-url"
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              placeholder="https://api.openai.com/v1"
+              className="font-mono focus-visible:ring-primary"
+            />
+            <p className="font-mono text-xs text-muted-foreground">请求会拼到 {"{Base URL}"} + /chat/completions</p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor="origin-timeout" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                超时（秒）
+              </label>
+              <Input
+                id="origin-timeout"
+                type="number"
+                min={1}
+                max={300}
+                value={timeoutSec}
+                onChange={(event) => setTimeoutSec(event.target.value)}
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="origin-headers" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                自定义请求头
+              </label>
+              <Textarea
+                id="origin-headers"
+                value={headersText}
+                onChange={(event) => setHeadersText(event.target.value)}
+                placeholder={"X-Custom: value\n可选，每行一个"}
+                rows={3}
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {isEdit ? (
+            <div className="space-y-2 rounded-sm border border-border bg-background p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                  <KeyRound className="h-3.5 w-3.5 text-primary" />
+                  当前密钥池
+                </span>
+                <Badge variant="outline" className="font-mono text-xs">
+                  {poolKeys.length} 把
+                </Badge>
+              </div>
+
+              {poolKeys.length === 0 ? (
+                <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
+                  这个上游还没有密钥，在下方追加一把
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {poolKeys.map((keyRow) => (
+                    <div
+                      key={keyRow.id}
+                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                          {keyRow.req_count} 次
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={keyRow.enabled}
+                          aria-label="启用密钥"
+                          onClick={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
+                          className={cn(
+                            "relative h-5 w-9 shrink-0 rounded-full border border-border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            keyRow.enabled ? "bg-primary" : "bg-background",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all",
+                              keyRow.enabled ? "left-[18px] bg-primary-foreground" : "left-0.5 bg-muted-foreground",
+                            )}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          className="text-muted-foreground transition-colors hover:text-destructive"
+                          onClick={() => void p.removeKey(keyRow.id)}
+                          aria-label="删除密钥"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5 border-t border-border pt-2">
+                <label htmlFor="origin-append-keys" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                  追加密钥
+                </label>
+                <Textarea
+                  id="origin-append-keys"
+                  value={appendKeys}
+                  onChange={(event) => setAppendKeys(event.target.value)}
+                  placeholder={"sk-newkey1\nsk-newkey2\n每行一把，可以加第 2 把、第 3 把"}
+                  rows={3}
+                  className="font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!appendKeys.trim()}
+                  onClick={() => void handleAppendKeys()}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  追加密钥
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5 rounded-sm border border-border bg-primary/5 p-3">
+              <div className="flex items-center justify-between">
+                <label htmlFor="origin-keys" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                  密钥池
+                </label>
+                <span className="font-mono text-xs text-primary">{keyLineCount} 行</span>
+              </div>
+              <Textarea
+                id="origin-keys"
+                value={bulkKeys}
+                onChange={(event) => setBulkKeys(event.target.value)}
+                placeholder={"sk-xxxxxxxx\nsk-yyyyyyyy\n每行一把，可一次粘贴多行"}
+                rows={5}
+                className="font-mono text-xs"
+              />
+              <p className="text-xs text-muted-foreground">保存后只显示掩码，列表里不会再出现完整密钥。</p>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              reset()
+              p.closeOriginDrawer()
+            }}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={submitting || !originName.trim() || !baseUrl.trim()}
+            onClick={() => void handleSubmit()}
+          >
+            {submitting ? "保存中…" : isEdit ? "保存修改" : "保存上游"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
