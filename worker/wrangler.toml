@@ -1,0 +1,33 @@
+# Cloudflare Workers 部署配置
+# 首次部署前：
+#   1) npx wrangler login
+#   2) npx wrangler d1 create openai-gateway   → 把返回的 database_id 填到下面
+#   3) npx wrangler r2 bucket create openai-gateway-uploads
+#   4) pnpm build（在项目根，生成 dist）
+#   5) pnpm db:init:remote（在 worker 目录，建表）
+#   6) npx wrangler deploy
+name = "openai-gateway-console"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "openai-gateway"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "openai-gateway-uploads"
+
+[vars]
+# 可选：给 R2 绑定自定义公网域名后，把上传件 URL 换成该域名
+# PUBLIC_UPLOAD_BASE = "https://media.example.com"
+
+[observability]
+enabled = true

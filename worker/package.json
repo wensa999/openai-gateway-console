@@ -1,0 +1,18 @@
+{
+  "name": "openai-gateway-worker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "db:init": "wrangler d1 execute openai-gateway --local --file=schema.sql",
+    "db:init:remote": "wrangler d1 execute openai-gateway --remote --file=schema.sql"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.0.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}

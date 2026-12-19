@@ -1,0 +1,91 @@
+# Cloudflare Workers 后端
+
+纯 Cloudflare 部署：一个 Worker 同时承载静态页面、管理接口与 OpenAI 兼容网关，数据在 D1，附件在 R2。
+
+## 它做了什么
+
+- 与前端**完全兼容**：保留 `/__pb` 前缀、全部 `/api/gw/*` 管理接口与集合接口，页面代码一行不用改。
+- **密钥轮询**：同一上游多把密钥按 `req_count` 总量取模轮换，失败立刻换下一把。
+- **故障转移**：按链路节点顺序逐跳尝试，`max_attempts` 封顶。
+- **智能封禁**：网络错误 / 5xx / 429 / 408 才累计节点失败；400 类请求不罚任何一方；401/403 只罚密钥；封禁时长按倍数递增并封顶。
+- **图片路由**：带图请求跳过未标记视觉的节点；`/gw_uploads/` 附件出站前转公网地址或 base64。
+- **真流式**：`stream: true` 时直接把上游 SSE 流回传给调用方，不做缓冲。
+- **测试台 / 测活 / 导出导入 / 日志**：与本地版行为一致。
+
+## 一次性准备
+
+在项目根目录先构建前端：
+
+```bash
+pnpm install
+pnpm build
+```
+
+然后：
+
+```bash
+cd worker
+npm install
+npx wrangler login
+
+# D1
+npx wrangler d1 create openai-gateway
+# 把输出的 database_id 填进 wrangler.toml
+
+# R2（附件上传用；不需要上传可以不建，但 wrangler 配置里要先删掉 r2_buckets）
+npx wrangler r2 bucket create openai-gateway-uploads
+
+# 建表
+npm run db:init:remote
+```
+
+## 部署
+
+```bash
+npm run deploy
+```
+
+Wrangler 会把 `../dist` 作为静态资源一起上传。部署后：
+
+| 用途 | 地址 |
+|---|---|
+| 管理台 | `https://<worker 域名>/` |
+| 网关 Base URL | `https://<worker 域名>/v1` |
+| 兼容旧前缀 | `https://<worker 域名>/__pb/api/gw/v1` |
+| 附件 | `https://<worker 域名>/gw_uploads/<文件名>` |
+
+## 本地开发
+
+```bash
+npm run db:init     # 初始化本地 D1
+npm run dev         # wrangler dev，默认 http://localhost:8787
+```
+
+`wrangler dev` 会读取 `wrangler.toml` 里的绑定；R2 在本地是模拟存储。
+
+## 安全建议
+
+管理接口（`/api/gw/*`、`/api/gw_*`）默认和原 PocketBase 版一样**没有登录**，任何知道地址的人都能改配置、看掩码密钥。公网部署请二选一：
+
+1. **Cloudflare Access**：给整个域名加访问策略，只允许自己的邮箱登录。最省事，推荐。
+2. **拆分域名 / 路径**：管理台用 Access 保护，`/v1/*` 保持公开给 agent 调用。
+
+网关自身的访问密钥在「网关设置」里生成（`sk-gw-...`），它只保护 `/v1/*` 调用，不保护管理接口。
+
+## 免费额度参考（以 Cloudflare 官方为准）
+
+- Workers：每天 10 万次请求（免费计划）。
+- D1：免费额度足够个人网关使用；每次正常调用会写 1 条日志与若干计数。
+- R2：10GB 存储 + 每月免费出网额度。
+
+请求量大时可以：关闭请求日志、缩短日志保留、或把日志表定期清理（管理台已有「清空日志」）。
+
+## 与本地 PocketBase 版的差异
+
+| 项目 | Cloudflare 版 | 本地版 |
+|---|---|---|
+| 流式 | 真流式逐块转发 | 上游完整返回后按 SSE 输出 |
+| 附件 | R2，未配置则不可用 | 本地 `pb_public/gw_uploads` |
+| 数据库 | D1 | 本地 SQLite 文件 |
+| 管理接口保护 | 需自行加 Cloudflare Access | 建议只在内网使用 |
+| 轮询游标 | `req_count` 取模（与本地版一致） | 同左 |

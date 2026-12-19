@@ -1,0 +1,206 @@
+// D1 数据访问层：配置表、密钥、链路、节点、设置
+import {
+  DEFAULT_SETTINGS,
+  type ChainRow,
+  type Env,
+  type KeyRow,
+  type NodeRow,
+  type OriginRow,
+  type Settings,
+} from "./types"
+import { normalizeBase } from "./util"
+
+export async function all<T = Record<string, unknown>>(db: D1Database, sql: string, ...args: unknown[]): Promise<T[]> {
+  const res = await db.prepare(sql).bind(...args).all<T>()
+  return (res.results || []) as T[]
+}
+
+export async function first<T = Record<string, unknown>>(db: D1Database, sql: string, ...args: unknown[]): Promise<T | null> {
+  const res = await db.prepare(sql).bind(...args).all<T>()
+  return ((res.results || [])[0] as T) || null
+}
+
+export async function run(db: D1Database, sql: string, ...args: unknown[]): Promise<void> {
+  await db.prepare(sql).bind(...args).run()
+}
+
+export function boolOf(v: unknown): boolean {
+  return v === 1 || v === true || v === "1" || v === "true"
+}
+
+export function mapSettings(row: Record<string, unknown>): Settings {
+  return {
+    model: String(row.model ?? DEFAULT_SETTINGS.model),
+    failed_threshold: Number(row.failed_threshold ?? DEFAULT_SETTINGS.failed_threshold),
+    base_ban_sec: Number(row.base_ban_sec ?? DEFAULT_SETTINGS.base_ban_sec),
+    ban_multiplier: Number(row.ban_multiplier ?? DEFAULT_SETTINGS.ban_multiplier),
+    max_ban_sec: Number(row.max_ban_sec ?? DEFAULT_SETTINGS.max_ban_sec),
+    node_timeout_sec: Number(row.node_timeout_sec ?? DEFAULT_SETTINGS.node_timeout_sec),
+    max_attempts: Number(row.max_attempts ?? DEFAULT_SETTINGS.max_attempts),
+    reset_on_success: boolOf(row.reset_on_success ?? 1),
+    failover_enabled: boolOf(row.failover_enabled ?? 1),
+    key_rotation: boolOf(row.key_rotation ?? 1),
+    stream_enabled: boolOf(row.stream_enabled ?? 1),
+    gateway_key: String(row.gateway_key ?? ""),
+  }
+}
+
+export async function getSettings(env: Env): Promise<Settings> {
+  let row = await first(env.DB, "SELECT * FROM settings WHERE id = 'default'")
+  if (!row) {
+    await run(
+      env.DB,
+      `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
+        node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
+       VALUES ('default', 'auto', 2, 30, 2, 600, 120, 6, 1, 1, 1, 1, '')`,
+    )
+    row = await first(env.DB, "SELECT * FROM settings WHERE id = 'default'")
+  }
+  return mapSettings(row || {})
+}
+
+export async function patchSettings(env: Env, patch: Record<string, unknown>): Promise<Settings> {
+  await getSettings(env)
+  const allowed = [
+    "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
+    "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
+    "key_rotation", "stream_enabled", "gateway_key",
+  ]
+  const sets: string[] = []
+  const args: unknown[] = []
+  for (const field of allowed) {
+    if (!(field in patch)) continue
+    let value: unknown = patch[field]
+    if (["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled"].includes(field)) value = value ? 1 : 0
+    if (["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "node_timeout_sec", "max_attempts"].includes(field)) {
+      value = Number(value) || 0
+    }
+    sets.push(`${field} = ?`)
+    args.push(value)
+  }
+  if (sets.length) await run(env.DB, `UPDATE settings SET ${sets.join(", ")} WHERE id = 'default'`, ...args)
+  return getSettings(env)
+}
+
+export function mapOrigin(row: Record<string, unknown>): OriginRow {
+  let headers: Record<string, string> = {}
+  try {
+    const parsed = row.headers ? JSON.parse(String(row.headers)) : {}
+    if (parsed && typeof parsed === "object") headers = parsed as Record<string, string>
+  } catch {
+    /* 忽略非法 JSON */
+  }
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ""),
+    base_url: normalizeBase(row.base_url),
+    headers,
+    timeout_sec: Number(row.timeout_sec ?? 120) || 120,
+    enabled: boolOf(row.enabled),
+    sort: Number(row.sort ?? 0),
+  }
+}
+
+export function mapKey(row: Record<string, unknown>): KeyRow {
+  return {
+    id: String(row.id),
+    origin: String(row.origin ?? ""),
+    key: String(row.key ?? ""),
+    label: String(row.label ?? ""),
+    enabled: boolOf(row.enabled),
+    req_count: Number(row.req_count ?? 0),
+    fail_count: Number(row.fail_count ?? 0),
+    last_used: String(row.last_used ?? ""),
+  }
+}
+
+export function mapChain(row: Record<string, unknown>): ChainRow {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ""),
+    alias: String(row.alias ?? ""),
+    sort: Number(row.sort ?? 0),
+    enabled: boolOf(row.enabled),
+  }
+}
+
+export function mapNode(row: Record<string, unknown>): NodeRow {
+  return {
+    id: String(row.id),
+    chain_id: String(row.chain_id ?? ""),
+    origin: String(row.origin ?? ""),
+    model: String(row.model ?? ""),
+    position: Number(row.position ?? 0),
+    enabled: boolOf(row.enabled),
+    vision: boolOf(row.vision),
+    fail_count: Number(row.fail_count ?? 0),
+    ban_count: Number(row.ban_count ?? 0),
+    ok_count: Number(row.ok_count ?? 0),
+    fail_total: Number(row.fail_total ?? 0),
+    last_error: String(row.last_error ?? ""),
+    banned_until: String(row.banned_until ?? ""),
+  }
+}
+
+export async function listOrigins(env: Env): Promise<OriginRow[]> {
+  const rows = await all(env.DB, "SELECT * FROM origins ORDER BY sort, rowid")
+  return rows.map(mapOrigin)
+}
+
+export async function getOrigin(env: Env, id: string): Promise<OriginRow | null> {
+  const row = await first(env.DB, "SELECT * FROM origins WHERE id = ?", id)
+  return row ? mapOrigin(row) : null
+}
+
+export async function listKeys(env: Env): Promise<KeyRow[]> {
+  const rows = await all(env.DB, "SELECT * FROM keys ORDER BY rowid")
+  return rows.map(mapKey)
+}
+
+export async function keysOfOrigin(env: Env, originId: string, enabledOnly = false): Promise<KeyRow[]> {
+  const sql = enabledOnly
+    ? "SELECT * FROM keys WHERE origin = ? AND enabled = 1 ORDER BY rowid"
+    : "SELECT * FROM keys WHERE origin = ? ORDER BY rowid"
+  const rows = await all(env.DB, sql, originId)
+  return rows.map(mapKey)
+}
+
+export async function getKey(env: Env, id: string): Promise<KeyRow | null> {
+  const row = await first(env.DB, "SELECT * FROM keys WHERE id = ?", id)
+  return row ? mapKey(row) : null
+}
+
+export async function listChains(env: Env): Promise<ChainRow[]> {
+  const rows = await all(env.DB, "SELECT * FROM chains ORDER BY sort, rowid")
+  return rows.map(mapChain)
+}
+
+export async function getChain(env: Env, id: string): Promise<ChainRow | null> {
+  const row = await first(env.DB, "SELECT * FROM chains WHERE id = ?", id)
+  return row ? mapChain(row) : null
+}
+
+export async function findChainByNameOrAlias(env: Env, name: string): Promise<ChainRow | null> {
+  if (!name) return null
+  const row = await first(env.DB, "SELECT * FROM chains WHERE alias = ? OR name = ? ORDER BY (alias = ?) DESC LIMIT 1", name, name, name)
+  return row ? mapChain(row) : null
+}
+
+export async function listNodes(env: Env, chainId?: string): Promise<NodeRow[]> {
+  const rows = chainId
+    ? await all(env.DB, "SELECT * FROM chain_nodes WHERE chain_id = ? ORDER BY position, rowid", chainId)
+    : await all(env.DB, "SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid")
+  return rows.map(mapNode)
+}
+
+export async function getNode(env: Env, id: string): Promise<NodeRow | null> {
+  const row = await first(env.DB, "SELECT * FROM chain_nodes WHERE id = ?", id)
+  return row ? mapNode(row) : null
+}
+
+export async function countLogsToday(env: Env): Promise<number> {
+  const midnight = new Date()
+  midnight.setUTCHours(0, 0, 0, 0)
+  const row = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM logs WHERE created >= ?", midnight.toISOString())
+  return Number(row?.n || 0)
+}

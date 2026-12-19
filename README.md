@@ -1,6 +1,11 @@
 # OpenAI 兼容网关管理台
 
-一个**轻量、可移植**的本地 AI 网关：把任意多个 OpenAI 兼容上游（以及每家上游的多把密钥）聚合成一条模型调用链，对本地 agent 暴露统一的 OpenAI 接口。单个 PocketBase 可执行文件 + 一份静态前端即可运行，不需要 MySQL / Redis / Docker。
+一个**轻量、可移植**的 AI 网关：把任意多个 OpenAI 兼容上游（以及每家上游的多把密钥）聚合成一条模型调用链，对 agent 暴露统一的 OpenAI 接口。
+
+支持两种部署方式：
+
+- **纯 Cloudflare（推荐）**：一个 Worker + D1 + R2，静态页面与接口同域，全球边缘节点，**支持真正的逐字流式输出**，无需服务器。
+- **本地单机**：PocketBase 单文件 + 静态前端，数据落在本地 SQLite，适合内网或个人机器。
 
 ## 特性
 
@@ -14,20 +19,58 @@
   - 失败达到阈值后按「基础时长 × 倍数」递增封禁，封顶可配；封禁期间请求直接跳过，不再发起连接；
   - 测活成功自动解封、清零失败计数。
 - **图片能力路由**：给节点标记是否支持视觉；带图请求自动跳过不支持图片的节点，且不计失败。
-- **流式**：请求里写 `"stream": true` 即按 SSE 返回；另有总开关可整体关闭流式。
+- **流式**：请求里写 `"stream": true` 即按 SSE 返回；Cloudflare 版是真正的逐块转发，本地版为兼容式输出。另有总开关可整体关闭流式。
 - **测试台**：直接发消息、上传图片/文件、逐跳查看每次尝试的状态与耗时。
 - **可观测**：实时状态、请求日志、成功率、封禁倒计时；配置可导出 / 导入。
-- **零外部依赖**：数据落在本地 SQLite（PocketBase 自带），没有第三方云服务。
+- **同一份前端两种后端**：Worker 完整兼容原接口（含 `/__pb` 前缀），无需改页面代码。
 
 ## 技术栈
 
 | 层 | 技术 |
 |---|---|
 | 前端 | React 19 · TypeScript · Vite · Tailwind CSS 3 · shadcn/ui |
-| 后端 | PocketBase 0.38（单文件，内嵌 SQLite）· Goja JS 钩子 |
-| 运行 | Node.js 18+（仅构建/静态服务）· 现代浏览器 |
+| 后端（云） | Cloudflare Workers · D1（SQLite）· R2（附件） |
+| 后端（本地） | PocketBase 0.38（单文件，内嵌 SQLite）· Goja JS 钩子 |
+| 运行 | Node.js 18+（构建）· 现代浏览器 |
 
-## 快速开始（本地）
+## 部署到 Cloudflare Workers（推荐）
+
+前置：Node.js 18+、一个 Cloudflare 账号（免费额度足够个人使用）。
+
+```bash
+# 1. 构建前端（在项目根目录）
+pnpm install
+pnpm build
+
+# 2. 安装并登录 Wrangler（首次）
+cd worker
+npm install
+npx wrangler login
+
+# 3. 创建 D1 数据库，把返回的 database_id 填进 wrangler.toml
+npx wrangler d1 create openai-gateway
+
+# 4. 创建 R2 存储桶（用于测试台附件上传）
+npx wrangler r2 bucket create openai-gateway-uploads
+
+# 5. 初始化数据表
+npm run db:init:remote
+
+# 6. 部署
+npm run deploy
+```
+
+部署完成后的域名就是管理台与网关地址：
+
+- 管理台：`https://<你的域名>/`
+- 网关 Base URL：`https://<你的域名>/v1`（也兼容 `/__pb/api/gw/v1`）
+- 模型名：`auto`，或你给链路设置的别名
+
+> 数据安全：管理接口默认没有登录保护（与原 PocketBase 版一致）。**公网部署强烈建议用 Cloudflare Access 保护整个域名**，或至少只把 `/v1/*` 暴露给调用方。上游密钥保存在 D1 中，别把数据库导出文件传到公开仓库。
+
+详细说明与常见问题见 [`worker/README.md`](worker/README.md)。
+
+## 快速开始（本地 PocketBase）
 
 1. **准备 PocketBase**：从 [pocketbase.io](https://pocketbase.io/docs/) 下载 0.38.x 对应平台的压缩包，解压得到 `pocketbase` 可执行文件。
 
@@ -92,9 +135,14 @@ curl http://127.0.0.1:8080/__pb/api/gw/v1/chat/completions \
 src/                 前端页面与组件
   pages/Home/        主工作台（数据层 + 视图）
   components/home/   六个可折叠面板、弹层、测试台
+worker/              Cloudflare Workers 后端（推荐部署方式）
+  src/index.ts       入口与路由
+  src/admin.ts       管理接口（状态 / 配置 / 导出导入 / CRUD）
+  src/gateway.ts     选链、密钥轮询、故障转移、封禁、流式转发
+  schema.sql         D1 建表脚本
 server/
-  pb_hooks/          PocketBase 自定义路由与业务表钩子（网关核心）
-  serve.mjs          零依赖静态服务器 + /__pb 代理
+  pb_hooks/          本地部署用的 PocketBase 路由与业务表钩子
+  serve.mjs          本地零依赖静态服务器 + /__pb 代理
 ```
 
 ## 配置与数据安全
@@ -105,5 +153,7 @@ server/
 
 ## 说明
 
-- 流式响应为兼容实现：上游完整返回后再按 SSE 格式输出，客户端格式与体验一致，但首字延迟取决于上游。
-- 未知模型名会回落到默认链路（`auto`），方便本地 agent 随便填写模型名。
+- **Cloudflare 版**的流式响应是真流式：上游每吐一块就转给调用方，首字延迟与直连上游一致。
+- **本地 PocketBase 版**为兼容实现：上游完整返回后再按 SSE 格式输出，格式与体验一致，但首字延迟取决于上游。
+- 未知模型名会回落到默认链路（`auto`），方便 agent 随便填写模型名。
+- 附件上传在 Cloudflare 上依赖 R2；未绑定 R2 时上传接口会明确返回“未配置对象存储”，不影响文本调用。

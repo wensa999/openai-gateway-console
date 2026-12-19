@@ -34,3 +34,8 @@ templates/
 .vibex-*
 .npmrc
 
+# Cloudflare 本地状态与密钥
+worker/.wrangler/
+worker/.dev.vars
+worker/node_modules/
+
