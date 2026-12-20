@@ -1246,16 +1246,28 @@ export function useHome() {
   const attachmentsUploading = attachments.filter((row) => row.status === "uploading").length
   const attachmentsReady = attachments.filter((row) => row.status === "done").length
   const streamAllowed = settings.stream_enabled !== false
-  const isLocalDirect = (() => {
+  const isLocalHost = (() => {
     if (typeof window === "undefined") return false
     const host = window.location.hostname
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]"
+  })()
+  const isLocalDirect = (() => {
+    if (typeof window === "undefined") return false
     const port = window.location.port
-    const localHost = host === "localhost" || host === "127.0.0.1" || host === "[::1]"
-    return localHost && (port === "8000" || port === "8080" || port === "5173")
+    return isLocalHost && (port === "8000" || port === "8080" || port === "5173")
   })()
   const gatewayLocalBase = isLocalDirect ? "http://127.0.0.1:7000/api/gw/v1" : ""
   const previewOrigin = typeof window !== "undefined" ? window.location.origin : ""
-  const gatewayPreviewBase = `${previewOrigin}${getPocketBaseUrl()}/api/gw/v1`
+  // 平台内预览只代理 /__pb；部署到 Cloudflare（含自定义域名）后统一走简短的 /v1
+  const isPreviewHost = (() => {
+    if (typeof window === "undefined") return false
+    const host = window.location.hostname
+    return host === "vibex.runninghub.cn" || host.endsWith(".runninghub.cn")
+  })()
+  const gatewayPreviewBase =
+    isLocalHost || isPreviewHost
+      ? `${previewOrigin}${getPocketBaseUrl()}/api/gw/v1`
+      : `${previewOrigin}/v1`
   const gatewayEndpoint = gatewayLocalBase || gatewayPreviewBase
 
   return {
