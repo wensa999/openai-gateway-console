@@ -120,7 +120,11 @@ export default {
         if (head === "gw") {
           const sub = segments.slice(1).join("/")
           if (sub === "state" && request.method === "GET") {
-            return await getState(env, url.searchParams.get("chain_id") || "")
+            return await getState(
+              env,
+              url.searchParams.get("chain_id") || "",
+              url.searchParams.get("tz_offset"),
+            )
           }
           if (sub === "keys" && request.method === "GET") return await getKeysMasked(env)
           if (sub === "settings") {

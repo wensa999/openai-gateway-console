@@ -2,7 +2,7 @@
 // pb_hooks/gw_chain_nodes.pb.js — 业务 collection + REST CRUD 路由 (self-contained)
 //
 // 由 mcp__rh-pb-hooks__install_business_collection 装. 不要直接 Read+Write 这个文件.
-// 业务字段: chain_id:text, origin:text, model:text, position:number, enabled:bool, fail_count:number, banned_until:date, last_error:text, ban_count:number, ok_count:number, fail_total:number, vision:bool
+// 业务字段: chain_id:text, origin:text, model:text, position:number, enabled:bool, fail_count:number, banned_until:date, last_error:text, ban_count:number, ok_count:number, fail_total:number, vision:bool, cooldown_until:date
 // 路由: list,get,create,update,delete
 // list filter 字段: chain_id,origin
 // list 默认排序: position
@@ -39,6 +39,7 @@ onBootstrap(function (e) {
       addField({ name: 'ok_count', type: 'number' })
       addField({ name: 'fail_total', type: 'number' })
       addField({ name: 'vision', type: 'bool' })
+      addField({ name: 'cooldown_until', type: 'date' })
       addField({ name: "created", type: "autodate", onCreate: true })
       addField({ name: "updated", type: "autodate", onCreate: true, onUpdate: true })
       if (changed) {
@@ -63,6 +64,7 @@ onBootstrap(function (e) {
           { name: 'ok_count', type: 'number' },
           { name: 'fail_total', type: 'number' },
           { name: 'vision', type: 'bool' },
+          { name: 'cooldown_until', type: 'date' },
           { name: "created", type: "autodate", onCreate: true },
           { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
         ],
@@ -96,6 +98,7 @@ routerAdd("GET", "/api/gw_chain_nodes", function (e) {
           { name: 'ok_count', type: 'number' },
           { name: 'fail_total', type: 'number' },
           { name: 'vision', type: 'bool' },
+          { name: 'cooldown_until', type: 'date' },
         { name: "created", type: "autodate", onCreate: true },
         { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
       ],
@@ -150,7 +153,7 @@ routerAdd("GET", "/api/gw_chain_nodes/{id}", function (e) {
     return e.json(500, { error: "get_failed", message: msg, fingerprint: msg.substring(0, 80) })
   }
 })
-// POST /api/gw_chain_nodes  body 字段: chain_id, origin, model, position, enabled, fail_count, banned_until, last_error, ban_count, ok_count, fail_total, vision
+// POST /api/gw_chain_nodes  body 字段: chain_id, origin, model, position, enabled, fail_count, banned_until, last_error, ban_count, ok_count, fail_total, vision, cooldown_until
 routerAdd("POST", "/api/gw_chain_nodes", function (e) {
   function ensureCollLocal() {
     try { return $app.findCollectionByNameOrId("gw_chain_nodes") } catch (_) {}
@@ -171,6 +174,7 @@ routerAdd("POST", "/api/gw_chain_nodes", function (e) {
           { name: 'ok_count', type: 'number' },
           { name: 'fail_total', type: 'number' },
           { name: 'vision', type: 'bool' },
+          { name: 'cooldown_until', type: 'date' },
         { name: "created", type: "autodate", onCreate: true },
         { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
       ],
@@ -194,6 +198,7 @@ routerAdd("POST", "/api/gw_chain_nodes", function (e) {
     rec.set("ok_count", (body.ok_count === undefined || body.ok_count === null) ? 0 : Number(body.ok_count))
     rec.set("fail_total", (body.fail_total === undefined || body.fail_total === null) ? 0 : Number(body.fail_total))
     rec.set("vision", !!body.vision)
+    rec.set("cooldown_until", body.cooldown_until === undefined || body.cooldown_until === null ? "" : String(body.cooldown_until))
     $app.save(rec)
     return e.json(200, rec.publicExport())
   } catch (err) {
@@ -223,6 +228,7 @@ routerAdd("PATCH", "/api/gw_chain_nodes/{id}", function (e) {
     if ("ok_count" in body) rec.set("ok_count", (body.ok_count === undefined || body.ok_count === null) ? 0 : Number(body.ok_count))
     if ("fail_total" in body) rec.set("fail_total", (body.fail_total === undefined || body.fail_total === null) ? 0 : Number(body.fail_total))
     if ("vision" in body) rec.set("vision", !!body.vision)
+    if ("cooldown_until" in body) rec.set("cooldown_until", body.cooldown_until === undefined || body.cooldown_until === null ? "" : String(body.cooldown_until))
     $app.save(rec)
     return e.json(200, rec.publicExport())
   } catch (err) {

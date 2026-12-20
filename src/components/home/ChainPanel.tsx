@@ -10,13 +10,25 @@ import type { NodeState, useHome } from "@/pages/Home/useHome"
 
 type ChainPanelProps = { p: ReturnType<typeof useHome> }
 
+function formatCountdown(seconds: number) {
+  if (seconds < 60) return `${seconds}s`
+  const mm = Math.floor(seconds / 60)
+  const ss = seconds % 60
+  return `${mm}:${ss < 10 ? `0${ss}` : ss}`
+}
+
 function statusLabel(node: NodeState, nowMs: number) {
   if (node.nodeStatus === "banned") {
     const remain = node.bannedUntil ? Math.max(0, Math.ceil((new Date(node.bannedUntil).getTime() - nowMs) / 1000)) : 0
-    return { text: remain > 0 ? `已封禁 ${remain}s` : "已封禁", tone: "banned" as const }
+    return { text: remain > 0 ? `已封禁 ${formatCountdown(remain)}` : "已封禁", tone: "banned" as const }
   }
   if (node.nodeStatus === "disabled") return { text: "停用", tone: "muted" as const }
-  if (node.nodeStatus === "cooling") return { text: "冷却中", tone: "muted" as const }
+  if (node.nodeStatus === "cooling") {
+    const remain = node.cooldownUntil
+      ? Math.max(0, Math.ceil((new Date(node.cooldownUntil).getTime() - nowMs) / 1000))
+      : 0
+    return { text: remain > 0 ? `冷却 ${formatCountdown(remain)}` : "冷却结束", tone: "muted" as const }
+  }
   if (node.nodeStatus === "nokey") return { text: "无密钥", tone: "muted" as const }
   return { text: "正常", tone: "ok" as const }
 }
@@ -200,7 +212,8 @@ export function ChainPanel({ p }: ChainPanelProps) {
                         </p>
                       ) : (
                         <p className="font-mono text-xs text-muted-foreground">
-                          失败 {node.failCount} · 成功 {node.okCount}
+                          成功 {node.okCount} · 失败 {node.failTotal}
+                          {node.failCount > 0 ? ` · 连续失败 ${node.failCount}` : ""}
                         </p>
                       )}
                     </div>

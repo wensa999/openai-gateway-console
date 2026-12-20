@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { adminHeaders, getAdminToken } from "@/lib/adminAuth"
 import { getPocketBaseUrl } from "@/lib/pb"
@@ -50,6 +50,8 @@ export type NodeState = {
   banCount: number
   bannedUntil: string
   bannedRemainSec: number
+  cooldownUntil?: string
+  cooldownRemainSec?: number
   nodeStatus: NodeStatus
   enabledKeyCount: number
   vision: boolean
@@ -60,11 +62,12 @@ export type NodeState = {
 export type OriginLive = {
   id: string
   originName: string
-  base_url: string
-  enabled: boolean
-  timeout_sec: number
+  base_url?: string
+  enabled?: boolean
+  timeout_sec?: number
   keyCount: number
-  enabledKeyCount: number
+  enabledKeyCount?: number
+  nodeCount?: number
   cursorIndex: number
 }
 
@@ -82,6 +85,7 @@ export type Settings = {
   base_ban_sec: number
   ban_multiplier: number
   max_ban_sec: number
+  cooldown_sec: number
   reset_on_success: boolean
   node_timeout_sec: number
   max_attempts: number
@@ -277,6 +281,7 @@ const DEFAULT_SETTINGS: Settings = {
   base_ban_sec: 60,
   ban_multiplier: 2,
   max_ban_sec: 1800,
+  cooldown_sec: 15,
   reset_on_success: true,
   node_timeout_sec: 30,
   max_attempts: 3,
@@ -284,6 +289,20 @@ const DEFAULT_SETTINGS: Settings = {
   failover_enabled: true,
   key_rotation: true,
   stream_enabled: true,
+}
+
+function timeMsOf(value: string) {
+  const t = value ? new Date(value).getTime() : 0
+  return Number.isNaN(t) ? 0 : t
+}
+
+// 节点状态以浏览器时钟为准：封禁倒计时到点后立即恢复，不用等下一次轮询
+function effectiveStatusOf(node: NodeState, now: number): NodeStatus {
+  if (!node.enabled || !node.originEnabled) return "disabled"
+  if (node.enabledKeyCount <= 0) return "nokey"
+  if (timeMsOf(node.bannedUntil) > now) return "banned"
+  if (timeMsOf(node.cooldownUntil || "") > now) return "cooling"
+  return "healthy"
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -320,6 +339,7 @@ function normalizeSettings(row: Partial<Settings> | null | undefined): Settings 
     base_ban_sec: Number(base.base_ban_sec) || DEFAULT_SETTINGS.base_ban_sec,
     ban_multiplier: Number(base.ban_multiplier) || DEFAULT_SETTINGS.ban_multiplier,
     max_ban_sec: Number(base.max_ban_sec) || DEFAULT_SETTINGS.max_ban_sec,
+    cooldown_sec: Number(base.cooldown_sec) > 0 ? Number(base.cooldown_sec) : DEFAULT_SETTINGS.cooldown_sec,
     reset_on_success: base.reset_on_success !== false,
     node_timeout_sec: Number(base.node_timeout_sec) || DEFAULT_SETTINGS.node_timeout_sec,
     max_attempts: Number(base.max_attempts) || DEFAULT_SETTINGS.max_attempts,
@@ -368,6 +388,44 @@ export function useHome() {
   chainRef.current = activeChainId
   const replayToken = useRef(0)
 
+  // 页面展示的唯一数据源：原始节点 + 本地时钟，避免「服务器摘要」和「节点卡片」两套口径
+  const displayNodes = useMemo(
+    () =>
+      nodes.map((node) => {
+        const bannedMs = timeMsOf(node.bannedUntil)
+        const cooldownMs = timeMsOf(node.cooldownUntil || "")
+        const total = node.okCount + node.failTotal
+        return {
+          ...node,
+          nodeStatus: effectiveStatusOf(node, clock),
+          bannedRemainSec: bannedMs > clock ? Math.ceil((bannedMs - clock) / 1000) : 0,
+          cooldownRemainSec: cooldownMs > clock ? Math.ceil((cooldownMs - clock) / 1000) : 0,
+          successRate: total > 0 ? Math.round((node.okCount / total) * 100) : -1,
+        }
+      }),
+    [nodes, clock],
+  )
+
+  const displaySummary = useMemo(() => {
+    const next: Summary = {
+      available: 0,
+      cooling: 0,
+      banned: 0,
+      noKey: 0,
+      todayRequests: summary.todayRequests,
+    }
+    for (const node of displayNodes) {
+      const usable = node.enabled && node.originEnabled
+      if (usable && node.enabledKeyCount <= 0) next.noKey = (next.noKey || 0) + 1
+      else if (node.nodeStatus === "banned") next.banned++
+      else if (node.nodeStatus === "cooling") next.cooling++
+      if (usable && node.enabledKeyCount > 0 && node.nodeStatus !== "banned" && node.nodeStatus !== "cooling") {
+        next.available++
+      }
+    }
+    return next
+  }, [displayNodes, summary.todayRequests])
+
   const flash = useCallback((kind: Notice["kind"], text: string) => {
     setNotice({ kind, text })
   }, [])
@@ -389,12 +447,13 @@ export function useHome() {
   const refreshState = useCallback(async (chainId: string) => {
     if (!chainId) return
     try {
+      const tzOffset = -new Date().getTimezoneOffset()
       const data = await request<{
         nodes: NodeState[]
         origins: OriginLive[]
         cursors: OriginLive[]
         summary: Summary
-      }>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}`)
+      }>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}&tz_offset=${tzOffset}`)
       setNodes(data.nodes || [])
       setLiveOrigins(data.cursors || data.origins || [])
       setSummary(data.summary || { available: 0, cooling: 0, banned: 0, todayRequests: 0 })
@@ -432,13 +491,19 @@ export function useHome() {
       setChains(chainList)
       setKeyRows(keyRes.items || [])
       setSettings(normalizeSettings(current))
-      setActiveChainId((prev) => (prev && chainList.some((c) => c.id === prev) ? prev : chainList[0].id))
+      const nextChainId =
+        chainRef.current && chainList.some((c) => c.id === chainRef.current)
+          ? chainRef.current
+          : chainList[0].id
+      setActiveChainId(nextChainId)
+      // 手动「刷新」也要把实时状态、密钥计数和日志一起拉齐，避免面板之间数据不同步
+      await Promise.allSettled([refreshState(nextChainId), loadKeys(), loadLogs()])
     } catch (err) {
       flash("error", err instanceof Error ? err.message : "配置加载失败")
     } finally {
       setLoading(false)
     }
-  }, [flash])
+  }, [flash, refreshState, loadKeys, loadLogs])
 
   useEffect(() => {
     void refreshAll()
@@ -457,10 +522,14 @@ export function useHome() {
 
   useEffect(() => {
     const poll = window.setInterval(() => {
-      if (chainRef.current) void refreshState(chainRef.current)
+      if (chainRef.current) {
+        void refreshState(chainRef.current)
+        // 密钥使用次数 / 失败次数和节点计数同源，必须一起刷新
+        void loadKeys()
+      }
     }, 12000)
     return () => window.clearInterval(poll)
-  }, [refreshState])
+  }, [refreshState, loadKeys])
 
   useEffect(() => {
     if (!notice) return
@@ -1175,8 +1244,7 @@ export function useHome() {
         } else {
           setTestContent(full)
         }
-        await refreshState(activeChainId)
-        await loadLogs()
+        await Promise.allSettled([refreshState(activeChainId), loadKeys(), loadLogs()])
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "请求失败")
       } finally {
@@ -1186,7 +1254,7 @@ export function useHome() {
         }
       }
     },
-    [activeChainId, attachments, flash, loadLogs, refreshState],
+    [activeChainId, attachments, flash, loadKeys, loadLogs, refreshState],
   )
 
   const exportConfig = useCallback(async () => {
@@ -1241,6 +1309,10 @@ export function useHome() {
     [flash],
   )
 
+  useEffect(() => {
+    if (logOpen) void loadLogs()
+  }, [logOpen, loadLogs])
+
   const activeChain = chains.find((row) => row.id === activeChainId) || null
   const editingOrigin = origins.find((row) => row.id === editingOriginId) || null
   const attachmentsUploading = attachments.filter((row) => row.status === "uploading").length
@@ -1276,9 +1348,9 @@ export function useHome() {
     chains,
     activeChain,
     activeChainId,
-    nodes,
+    nodes: displayNodes,
     liveOrigins,
-    summary,
+    summary: displaySummary,
     settings,
     logHistory,
     testJumps,

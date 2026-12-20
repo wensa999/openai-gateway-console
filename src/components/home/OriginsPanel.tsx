@@ -92,7 +92,11 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
             const cursorIndex = live ? live.cursorIndex : 0
             const cursorKey = enabledKeys[cursorIndex]
             const masterOn = originRow.enabled && enabledKeys.length > 0
-            const nodeCount = p.nodes.filter((row) => row.originId === originRow.id).length
+            // 优先用全链路统计；状态还没回来时退回到当前链路的节点数
+            const nodeCount =
+              live && typeof live.nodeCount === "number"
+                ? live.nodeCount
+                : p.nodes.filter((row) => row.originId === originRow.id).length
             const probe = p.probeResults[originRow.id]
             const lampState = !originRow.enabled
               ? "off"
@@ -171,7 +175,11 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                       </button>
                     </>
                   ) : null}
-                  <Badge variant="outline" className="font-mono text-xs">
+                  <Badge
+                    variant="outline"
+                    className="font-mono text-xs"
+                    title="这条上游在所有链路里的节点总数"
+                  >
                     节点 {nodeCount}
                   </Badge>
                   <Badge variant="outline" className="font-mono text-xs">

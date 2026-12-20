@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS chain_nodes (
   ok_count INTEGER NOT NULL DEFAULT 0,
   fail_total INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NOT NULL DEFAULT '',
-  banned_until TEXT NOT NULL DEFAULT ''
+  banned_until TEXT NOT NULL DEFAULT '',
+  cooldown_until TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS settings (
   base_ban_sec INTEGER NOT NULL DEFAULT 30,
   ban_multiplier INTEGER NOT NULL DEFAULT 2,
   max_ban_sec INTEGER NOT NULL DEFAULT 600,
+  cooldown_sec INTEGER NOT NULL DEFAULT 15,
   node_timeout_sec INTEGER NOT NULL DEFAULT 120,
   max_attempts INTEGER NOT NULL DEFAULT 6,
   reset_on_success INTEGER NOT NULL DEFAULT 1,
@@ -83,3 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_logs_created ON logs (created);
 CREATE INDEX IF NOT EXISTS idx_logs_chain ON logs (chain_id);
 
 INSERT OR IGNORE INTO settings (id) VALUES ('default');
+
+-- 老库升级（运行时 ensureSchema 会自动执行；手工初始化时重复执行报「列已存在」可忽略）
+-- ALTER TABLE chain_nodes ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT '';
+-- ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15;

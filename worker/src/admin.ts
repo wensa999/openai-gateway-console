@@ -37,7 +37,7 @@ const INT_FIELDS: Record<string, string[]> = {
   gw_chain_nodes: ["position", "fail_count", "ban_count", "ok_count", "fail_total"],
   gw_settings: [
     "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
-    "node_timeout_sec", "max_attempts",
+    "cooldown_sec", "node_timeout_sec", "max_attempts",
   ],
   gw_logs: ["attempts", "elapsed_ms"],
 }
@@ -57,11 +57,11 @@ const FIELD_WHITELIST: Record<string, string[]> = {
   gw_chains: ["name", "alias", "sort", "enabled"],
   gw_chain_nodes: [
     "chain_id", "origin", "model", "position", "enabled", "vision",
-    "fail_count", "ban_count", "ok_count", "fail_total", "last_error", "banned_until",
+    "fail_count", "ban_count", "ok_count", "fail_total", "last_error", "banned_until", "cooldown_until",
   ],
   gw_settings: [
     "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
-    "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
+    "cooldown_sec", "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
     "key_rotation", "stream_enabled", "gateway_key",
   ],
   gw_logs: [],
@@ -99,8 +99,9 @@ function normalizeValue(field: string, value: unknown, name: string): unknown {
   return value === undefined || value === null ? "" : String(value)
 }
 
-export async function getState(env: Env, chainId: string): Promise<Response> {
+export async function getState(env: Env, chainId: string, tzOffsetRaw?: string | number | null): Promise<Response> {
   try {
+    const tzOffset = Number(tzOffsetRaw) || 0
     const origins = await listOrigins(env)
     const allKeys = await listKeys(env)
     const keysByOrigin: Record<string, typeof allKeys> = {}
@@ -108,6 +109,10 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
       if (!keysByOrigin[key.origin]) keysByOrigin[key.origin] = []
       keysByOrigin[key.origin].push(key)
     }
+
+    const allNodes = await listNodes(env)
+    const originNodeCountMap: Record<string, number> = {}
+    for (const n of allNodes) originNodeCountMap[n.origin] = (originNodeCountMap[n.origin] || 0) + 1
 
     const originOut = origins.map((o) => {
       const list = keysByOrigin[o.id] || []
@@ -122,6 +127,7 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
         timeout_sec: o.timeout_sec,
         keyCount: list.length,
         enabledKeyCount: enabledList.length,
+        nodeCount: originNodeCountMap[o.id] || 0,
         cursorIndex,
       }
     })
@@ -133,6 +139,7 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
         originId: o.id,
         originName: o.name,
         keyCount: enabledList.length,
+        nodeCount: originNodeCountMap[o.id] || 0,
         cursorIndex: enabledList.length ? usedTotal % enabledList.length : 0,
       }
     })
@@ -147,7 +154,7 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
     }
 
     const now1 = Date.now()
-    const nodes = await listNodes(env, chainId || undefined)
+    const nodes = chainId ? allNodes.filter((n) => n.chain_id === chainId) : allNodes
     let available = 0
     let cooling = 0
     let banned = 0
@@ -155,13 +162,15 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
     const nodeOut = nodes.map((node) => {
       const untilMs = parseMs(node.banned_until)
       const isBanned = untilMs > now1
+      const coolUntilMs = parseMs(node.cooldown_until)
+      const isCooling = !isBanned && coolUntilMs > now1
       const originEnabled = originEnabledMap[node.origin] !== false
       const keyCount = originKeyCountMap[node.origin] || 0
       const hasKey = keyCount > 0
       if (node.enabled && originEnabled && !hasKey) noKey++
       else if (isBanned) banned++
-      else if (node.enabled && originEnabled && node.fail_count > 0) cooling++
-      if (node.enabled && originEnabled && hasKey && !isBanned) available++
+      else if (node.enabled && originEnabled && isCooling) cooling++
+      if (node.enabled && originEnabled && hasKey && !isBanned && !isCooling) available++
       const total = node.ok_count + node.fail_total
       return {
         id: node.id,
@@ -178,6 +187,8 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
         banCount: node.ban_count,
         bannedUntil: node.banned_until,
         bannedRemainSec: isBanned ? Math.ceil((untilMs - now1) / 1000) : 0,
+        cooldownUntil: node.cooldown_until,
+        cooldownRemainSec: isCooling ? Math.ceil((coolUntilMs - now1) / 1000) : 0,
         enabledKeyCount: keyCount,
         vision: node.vision,
         nodeStatus: !node.enabled || !originEnabled
@@ -186,7 +197,7 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
             ? "nokey"
             : isBanned
               ? "banned"
-              : node.fail_count > 0
+              : isCooling
                 ? "cooling"
                 : "healthy",
         successRate: total > 0 ? Math.round((node.ok_count / total) * 100) : -1,
@@ -194,7 +205,7 @@ export async function getState(env: Env, chainId: string): Promise<Response> {
       }
     })
 
-    const todayRequests = await countLogsToday(env)
+    const todayRequests = await countLogsToday(env, tzOffset)
     return json({
       nodes: nodeOut,
       origins: originOut,
@@ -303,6 +314,7 @@ export async function exportConfig(env: Env): Promise<Response> {
         base_ban_sec: settings.base_ban_sec,
         ban_multiplier: settings.ban_multiplier,
         max_ban_sec: settings.max_ban_sec,
+        cooldown_sec: settings.cooldown_sec,
         reset_on_success: settings.reset_on_success,
         node_timeout_sec: settings.node_timeout_sec,
         max_attempts: settings.max_attempts,
@@ -341,12 +353,13 @@ export async function importConfig(request: Request, env: Env): Promise<Response
     await run(
       env.DB,
       `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
-        node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
-       VALUES ('default', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
+       VALUES ('default', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       Number(st.failed_threshold) || 3,
       Number(st.base_ban_sec) || 60,
       Number(st.ban_multiplier) || 2,
       Number(st.max_ban_sec) || 1800,
+      st.cooldown_sec === undefined ? 15 : Number(st.cooldown_sec) || 0,
       Number(st.node_timeout_sec) || 30,
       Number(st.max_attempts) || 3,
       st.reset_on_success !== false ? 1 : 0,

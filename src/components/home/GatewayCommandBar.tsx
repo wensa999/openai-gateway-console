@@ -79,8 +79,11 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
           <Button type="button" variant="outline" size="sm" onClick={() => p.setLogOpen(true)}>
             <ScrollText className="mr-1.5 h-3.5 w-3.5" />
             日志
-            <span className="ml-1.5 rounded-sm bg-primary/10 px-1.5 font-mono text-xs text-primary">
-              {p.logHistory.length}
+            <span
+              className="ml-1.5 rounded-sm bg-primary/10 px-1.5 font-mono text-xs text-primary"
+              title="今日请求数；点开查看最近 50 条"
+            >
+              今日 {p.summary.todayRequests}
             </span>
           </Button>
           <input

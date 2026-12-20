@@ -52,10 +52,13 @@ export function BanPolicyPanel({ p }: BanPolicyPanelProps) {
   const [baseDraft, setBaseDraft] = useState(String(p.settings.base_ban_sec))
   const [multDraft, setMultDraft] = useState(String(p.settings.ban_multiplier))
   const [maxDraft, setMaxDraft] = useState(String(p.settings.max_ban_sec))
+  const [cooldownDraft, setCooldownDraft] = useState(String(p.settings.cooldown_sec))
 
   const summaryText = `连续失败 ${Math.max(1, Number(thresholdDraft) || 3)} 次封 ${humanDuration(
     Math.max(1, Number(baseDraft) || 60),
-  )}，再犯翻倍，最长 ${humanDuration(Math.max(1, Number(maxDraft) || 1800))}`
+  )}，再犯翻倍，最长 ${humanDuration(Math.max(1, Number(maxDraft) || 1800))}；未到封禁前的失败先冷却 ${humanDuration(
+    Math.max(1, Number(cooldownDraft) || 15),
+  )}`
 
   return (
     <PanelCard
@@ -137,10 +140,25 @@ export function BanPolicyPanel({ p }: BanPolicyPanelProps) {
                 onBlur={() => void p.saveSettings({ max_ban_sec: Math.max(1, Number(maxDraft) || 1800) })}
               />
             </div>
+            <div className="space-y-1">
+              <label className="font-mono text-xs text-muted-foreground" htmlFor="policy-cooldown">
+                失败后冷却（秒）
+              </label>
+              <Input
+                id="policy-cooldown"
+                type="number"
+                min={1}
+                max={3600}
+                className="h-8 font-mono text-xs"
+                value={cooldownDraft}
+                onChange={(event) => setCooldownDraft(event.target.value)}
+                onBlur={() => void p.saveSettings({ cooldown_sec: Math.max(1, Number(cooldownDraft) || 15) })}
+              />
+            </div>
           </div>
 
           <div className="flex items-center justify-between rounded-sm border border-border bg-background px-2.5 py-2">
-            <span className="text-xs text-muted-foreground">成功一次后重置失败计数</span>
+            <span className="text-xs text-muted-foreground">成功一次后清零连续失败与封禁次数</span>
             <Toggle
               checked={p.settings.reset_on_success}
               label="成功重置失败计数"
@@ -150,7 +168,7 @@ export function BanPolicyPanel({ p }: BanPolicyPanelProps) {
 
           <p className="flex items-start gap-2 rounded-sm border border-dashed border-primary/40 bg-card px-2.5 py-2 text-xs leading-relaxed text-card-foreground">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-            {summaryText}，成功后计数归零并恢复为正常节点。
+            {summaryText}；冷却和封禁都会到点自动恢复，成功后连续失败与封禁次数归零。
           </p>
         </div>
       ) : (

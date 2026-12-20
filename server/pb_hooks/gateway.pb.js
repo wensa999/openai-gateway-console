@@ -111,6 +111,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     rec.set("base_ban_sec", 60)
     rec.set("ban_multiplier", 2)
     rec.set("max_ban_sec", 1800)
+    rec.set("cooldown_sec", 15)
     rec.set("reset_on_success", true)
     rec.set("node_timeout_sec", 30)
     rec.set("max_attempts", 3)
@@ -121,7 +122,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     $app.save(rec)
     return rec
   }
-  function applyFailure(node, reason, threshold, baseBan, mult, maxBan) {
+  function applyFailure(node, reason, threshold, baseBan, mult, maxBan, cooldownSec) {
     var fc = (Number(node.get("fail_count")) || 0) + 1
     node.set("fail_count", fc)
     node.set("fail_total", (Number(node.get("fail_total")) || 0) + 1)
@@ -134,6 +135,11 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
       node.set("ban_count", bc)
       node.set("banned_until", new Date(nowMs() + dur * 1000).toISOString())
       node.set("fail_count", 0)
+      node.set("cooldown_until", "")
+    } else if (Number(cooldownSec) > 0) {
+      node.set("cooldown_until", new Date(nowMs() + Number(cooldownSec) * 1000).toISOString())
+    } else {
+      node.set("cooldown_until", "")
     }
     $app.save(node)
   }
@@ -141,6 +147,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     node.set("ok_count", (Number(node.get("ok_count")) || 0) + 1)
     node.set("last_error", "")
     node.set("banned_until", "")
+    node.set("cooldown_until", "")
     if (resetOnOk) {
       node.set("fail_count", 0)
       node.set("ban_count", 0)
@@ -197,6 +204,8 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     var baseBan = Number(st.get("base_ban_sec")) || 60
     var mult = Number(st.get("ban_multiplier")) || 2
     var maxBan = Number(st.get("max_ban_sec")) || 1800
+    var cooldownSec = Number(st.get("cooldown_sec"))
+    if (isNaN(cooldownSec) || cooldownSec <= 0) cooldownSec = 15
     var resetOnOk = st.get("reset_on_success") !== false
     var nodeTimeout = Number(st.get("node_timeout_sec")) || 30
     var maxAttempts = Number(st.get("max_attempts")) || 3
@@ -293,6 +302,22 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         if (String(nodes[si].id) === startNodeId) { startIndex = si; break }
       }
     }
+
+    // 正常节点按顺序先试；冷却中的节点挪到最后（冷却结束早的优先），只在兜底时才尝试
+    function orderNodesForAttempt(list, from) {
+      var nowRef = nowMs()
+      var preferred = []
+      var coolingList = []
+      for (var on = from; on < list.length; on++) {
+        var cdUntil = parseMs(list[on].get("cooldown_until"))
+        if (cdUntil > nowRef) coolingList.push({ node: list[on], until: cdUntil })
+        else preferred.push(list[on])
+      }
+      coolingList.sort(function (a, b) { return a.until - b.until })
+      for (var oc = 0; oc < coolingList.length; oc++) preferred.push(coolingList[oc].node)
+      return preferred
+    }
+    var attemptNodes = orderNodesForAttempt(nodes, startIndex)
 
     // ---- 密钥级故障转移（与 /api/gw/test 回调保持同一套语义）----
     // 单节点内逐把尝试密钥：轮询开 → 从游标起；轮询关 → 从第 1 把起。
@@ -434,9 +459,9 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     var okKeyInfo = null
     var triedNodes = []
 
-    for (var ni = startIndex; ni < nodes.length; ni++) {
+    for (var ni = 0; ni < attemptNodes.length; ni++) {
       if (nodeAttempts >= maxAttempts) break
-      var node = nodes[ni]
+      var node = attemptNodes[ni]
       if (node.get("enabled") === false) continue
       // 这个节点的模型没标「支持图片」→ 带图请求直接跳过，不计失败
       if (requestHasImage && node.get("vision") === false) {
@@ -591,7 +616,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         ? "上游拒绝：" + (nodeRejected ? nodeLastReason : firstKeyErr)
         : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
       // 只有网络/5xx/限流才计入节点失败；请求被拒、钥匙失效一律不算，避免误封
-      if (nodeInfrFault) applyFailure(node, nodeFailReason, threshold, baseBan, mult, maxBan)
+      if (nodeInfrFault) applyFailure(node, nodeFailReason, threshold, baseBan, mult, maxBan, cooldownSec)
       lastErr = clip(nodeFailReason, 240)
       triedNodes.push({
         nodeId: String(node.id),
@@ -677,6 +702,7 @@ routerAdd("GET", "/api/gw/settings", function (e) {
       rec.set("base_ban_sec", 60)
       rec.set("ban_multiplier", 2)
       rec.set("max_ban_sec", 1800)
+      rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
       rec.set("max_attempts", 3)
@@ -692,6 +718,7 @@ routerAdd("GET", "/api/gw/settings", function (e) {
       base_ban_sec: Number(rec.get("base_ban_sec")) || 60,
       ban_multiplier: Number(rec.get("ban_multiplier")) || 2,
       max_ban_sec: Number(rec.get("max_ban_sec")) || 1800,
+      cooldown_sec: Number(rec.get("cooldown_sec")) > 0 ? Number(rec.get("cooldown_sec")) : 15,
       reset_on_success: rec.get("reset_on_success") !== false,
       node_timeout_sec: Number(rec.get("node_timeout_sec")) || 30,
       max_attempts: Number(rec.get("max_attempts")) || 3,
@@ -725,6 +752,7 @@ routerAdd("PATCH", "/api/gw/settings", function (e) {
       rec.set("base_ban_sec", 60)
       rec.set("ban_multiplier", 2)
       rec.set("max_ban_sec", 1800)
+      rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
       rec.set("max_attempts", 3)
@@ -735,7 +763,7 @@ routerAdd("PATCH", "/api/gw/settings", function (e) {
       $app.save(rec)
     }
 
-    var numFields = ["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "node_timeout_sec", "max_attempts"]
+    var numFields = ["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "cooldown_sec", "node_timeout_sec", "max_attempts"]
     for (var i = 0; i < numFields.length; i++) {
       var f = numFields[i]
       if (body[f] !== undefined && body[f] !== null && body[f] !== "") {
@@ -757,6 +785,7 @@ routerAdd("PATCH", "/api/gw/settings", function (e) {
       base_ban_sec: Number(rec.get("base_ban_sec")) || 60,
       ban_multiplier: Number(rec.get("ban_multiplier")) || 2,
       max_ban_sec: Number(rec.get("max_ban_sec")) || 1800,
+      cooldown_sec: Number(rec.get("cooldown_sec")) > 0 ? Number(rec.get("cooldown_sec")) : 15,
       reset_on_success: rec.get("reset_on_success") !== false,
       node_timeout_sec: Number(rec.get("node_timeout_sec")) || 30,
       max_attempts: Number(rec.get("max_attempts")) || 3,
@@ -789,6 +818,10 @@ routerAdd("GET", "/api/gw/state", function (e) {
     var info = e.requestInfo()
     var chainId = ""
     try { chainId = String(info.query["chain_id"] || "") } catch (_) {}
+    var tzMin = 0
+    try { tzMin = Number(info.query["tz_offset"]) || 0 } catch (_) {}
+    if (tzMin > 840) tzMin = 840
+    if (tzMin < -840) tzMin = -840
     var now1 = new Date().getTime()
 
     var origins = []
@@ -802,6 +835,14 @@ routerAdd("GET", "/api/gw/state", function (e) {
       var oid = String(allKeys[i].get("origin") || "")
       if (!keysByOrigin[oid]) keysByOrigin[oid] = []
       keysByOrigin[oid].push(allKeys[i])
+    }
+
+    var allNodes = []
+    try { allNodes = $app.findRecordsByFilter("gw_chain_nodes", "", "position", 500, 0) } catch (_) { allNodes = [] }
+    var originNodeCountMap = {}
+    for (var an = 0; an < allNodes.length; an++) {
+      var anOrigin = String(allNodes[an].get("origin") || "")
+      originNodeCountMap[anOrigin] = (originNodeCountMap[anOrigin] || 0) + 1
     }
 
     var originOut = []
@@ -825,9 +866,10 @@ routerAdd("GET", "/api/gw/state", function (e) {
         timeout_sec: Number(rec.get("timeout_sec")) || 30,
         keyCount: list.length,
         enabledKeyCount: enabledList.length,
+        nodeCount: originNodeCountMap[oid2] || 0,
         cursorIndex: cursorIndex,
       })
-      cursorOut.push({ originId: oid2, originName: rec.get("name"), keyCount: enabledList.length, cursorIndex: cursorIndex })
+      cursorOut.push({ originId: oid2, originName: rec.get("name"), keyCount: enabledList.length, nodeCount: originNodeCountMap[oid2] || 0, cursorIndex: cursorIndex })
     }
 
     var filter = ""
@@ -863,6 +905,8 @@ routerAdd("GET", "/api/gw/state", function (e) {
       var relId = String(node.get("origin") || "")
       var untilMs = parseMs(node.get("banned_until"))
       var isBanned = untilMs > now1
+      var coolUntilMs = parseMs(node.get("cooldown_until"))
+      var isCooling = !isBanned && coolUntilMs > now1
       var isEnabled = node.get("enabled") !== false
       var originEnabled = originEnabledMap[relId] !== false
       var keyCount = originKeyCountMap[relId] || 0
@@ -870,8 +914,8 @@ routerAdd("GET", "/api/gw/state", function (e) {
       var fc = Number(node.get("fail_count")) || 0
       if (isEnabled && originEnabled && !hasKey) noKey++
       else if (isBanned) banned++
-      else if (isEnabled && originEnabled && fc > 0) cooling++
-      if (isEnabled && originEnabled && hasKey && !isBanned) available++
+      else if (isEnabled && originEnabled && isCooling) cooling++
+      if (isEnabled && originEnabled && hasKey && !isBanned && !isCooling) available++
       var okc = Number(node.get("ok_count")) || 0
       var ft = Number(node.get("fail_total")) || 0
       var total = okc + ft
@@ -890,6 +934,8 @@ routerAdd("GET", "/api/gw/state", function (e) {
         banCount: Number(node.get("ban_count")) || 0,
         bannedUntil: node.get("banned_until") || "",
         bannedRemainSec: isBanned ? Math.ceil((untilMs - now1) / 1000) : 0,
+        cooldownUntil: node.get("cooldown_until") || "",
+        cooldownRemainSec: isCooling ? Math.ceil((coolUntilMs - now1) / 1000) : 0,
         enabledKeyCount: keyCount,
         vision: node.get("vision") !== false,
         nodeStatus: !isEnabled || !originEnabled
@@ -898,7 +944,7 @@ routerAdd("GET", "/api/gw/state", function (e) {
             ? "nokey"
             : isBanned
               ? "banned"
-              : fc > 0
+              : isCooling
                 ? "cooling"
                 : "healthy",
         successRate: total > 0 ? Math.round((okc / total) * 100) : -1,
@@ -906,14 +952,21 @@ routerAdd("GET", "/api/gw/state", function (e) {
       })
     }
 
-    var todayStart = new Date()
-    todayStart.setHours(0, 0, 0, 0)
-    var todayStartMs = todayStart.getTime()
+    // 按调用方时区计算「今天」的起点，和 Cloudflare 版保持同一口径
+    var todayStartMs = Math.floor((now1 + tzMin * 60000) / 86400000) * 86400000 - tzMin * 60000
     var todayRequests = 0
     try {
-      var logs = $app.findRecordsByFilter("gw_logs", "", "id", 500, 0)
-      for (var l = 0; l < logs.length; l++) {
-        if (parseMs(logs[l].get("created")) >= todayStartMs) todayRequests++
+      var page = 0
+      while (page < 100) {
+        var logs = $app.findRecordsByFilter("gw_logs", "", "-created", 500, page * 500)
+        if (!logs.length) break
+        var stop = false
+        for (var l = 0; l < logs.length; l++) {
+          if (parseMs(logs[l].get("created")) >= todayStartMs) todayRequests++
+          else { stop = true; break }
+        }
+        if (stop || logs.length < 500) break
+        page++
       }
     } catch (_) {}
 
@@ -1282,9 +1335,11 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
     var banCleared = false
     if (okCount > 0) {
       var wasBanned = String(node.get("banned_until") || "") !== ""
+      var wasCooling = parseMs(node.get("cooldown_until")) > nowMs()
       var hadFail = (Number(node.get("fail_count")) || 0) > 0
-      if (wasBanned || hadFail) {
+      if (wasBanned || wasCooling || hadFail) {
         node.set("banned_until", "")
+        node.set("cooldown_until", "")
         node.set("fail_count", 0)
         node.set("ban_count", 0)
         node.set("last_error", "")
@@ -1442,6 +1497,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
       rec.set("base_ban_sec", 60)
       rec.set("ban_multiplier", 2)
       rec.set("max_ban_sec", 1800)
+      rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
       rec.set("max_attempts", 3)
@@ -1452,7 +1508,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
       $app.save(rec)
       return rec
     }
-    function applyFailure(node, reason, threshold, baseBan, mult, maxBan) {
+    function applyFailure(node, reason, threshold, baseBan, mult, maxBan, cooldownSec) {
       var fc = (Number(node.get("fail_count")) || 0) + 1
       node.set("fail_count", fc)
       node.set("fail_total", (Number(node.get("fail_total")) || 0) + 1)
@@ -1465,6 +1521,11 @@ routerAdd("POST", "/api/gw/test", function (e) {
         node.set("ban_count", bc)
         node.set("banned_until", new Date(nowMs() + dur * 1000).toISOString())
         node.set("fail_count", 0)
+        node.set("cooldown_until", "")
+      } else if (Number(cooldownSec) > 0) {
+        node.set("cooldown_until", new Date(nowMs() + Number(cooldownSec) * 1000).toISOString())
+      } else {
+        node.set("cooldown_until", "")
       }
       $app.save(node)
     }
@@ -1472,6 +1533,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
       node.set("ok_count", (Number(node.get("ok_count")) || 0) + 1)
       node.set("last_error", "")
       node.set("banned_until", "")
+      node.set("cooldown_until", "")
       if (resetOnOk) {
         node.set("fail_count", 0)
         node.set("ban_count", 0)
@@ -1631,6 +1693,8 @@ routerAdd("POST", "/api/gw/test", function (e) {
     var baseBan = Number(st.get("base_ban_sec")) || 60
     var mult = Number(st.get("ban_multiplier")) || 2
     var maxBan = Number(st.get("max_ban_sec")) || 1800
+    var cooldownSec = Number(st.get("cooldown_sec"))
+    if (isNaN(cooldownSec) || cooldownSec <= 0) cooldownSec = 15
     var resetOnOk = st.get("reset_on_success") !== false
     var nodeTimeout = Number(st.get("node_timeout_sec")) || 30
     var maxAttempts = Number(st.get("max_attempts")) || 3
@@ -1669,9 +1733,24 @@ routerAdd("POST", "/api/gw/test", function (e) {
     var nodeAttempts = 0   // 已尝试的节点数（受 max_attempts 约束）
     var startedAt = nowMs()
 
-    for (var i = 0; i < nodes.length; i++) {
+    // 正常节点优先，冷却中的节点挪到最后（仅在其他节点都不可用时兜底尝试）
+    var attemptNodes = (function (list) {
+      var nowRef = nowMs()
+      var preferred = []
+      var coolingList = []
+      for (var on = 0; on < list.length; on++) {
+        var cdUntil = parseMs(list[on].get("cooldown_until"))
+        if (cdUntil > nowRef) coolingList.push({ node: list[on], until: cdUntil })
+        else preferred.push(list[on])
+      }
+      coolingList.sort(function (a, b) { return a.until - b.until })
+      for (var oc = 0; oc < coolingList.length; oc++) preferred.push(coolingList[oc].node)
+      return preferred
+    })(nodes)
+
+    for (var i = 0; i < attemptNodes.length; i++) {
       if (nodeAttempts >= maxAttempts) break
-      var node = nodes[i]
+      var node = attemptNodes[i]
       if (node.get("enabled") === false) continue
       // 这个节点的模型没标「支持图片」→ 带图请求直接跳过，不计失败
       if (requestHasImage && node.get("vision") === false) {
@@ -1847,8 +1926,27 @@ routerAdd("POST", "/api/gw/test", function (e) {
         ? "上游拒绝：" + (nodeRejected ? nodeLastReason : firstKeyErr)
         : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
       // 只有网络/5xx/限流才计入节点失败；请求被拒、钥匙失效一律不算，避免误封
-      if (nodeInfrFault) applyFailure(node, nodeFailReason, threshold, baseBan, mult, maxBan)
+      if (nodeInfrFault) applyFailure(node, nodeFailReason, threshold, baseBan, mult, maxBan, cooldownSec)
       if (!failover) break
+    }
+
+    // 冷却中且这轮没轮到的节点，补一条跳过说明，方便核对策略
+    for (var cn = 0; cn < nodes.length; cn++) {
+      var cnode = nodes[cn]
+      var cnodeId = String(cnode.id)
+      var cListed = false
+      for (var cj = 0; cj < jumps.length; cj++) {
+        if (String(jumps[cj].nodeId) === cnodeId) { cListed = true; break }
+      }
+      if (cListed) continue
+      var cUntilMs = parseMs(cnode.get("cooldown_until"))
+      if (cUntilMs > nowMs()) {
+        jumps.push({
+          node: cnode.get("model"), nodeId: cnodeId, origin: "", keyIndex: -1,
+          ok: false, status: 0, elapsedMs: 0, skipped: true,
+          error: "冷却中（" + fmtRemain(cUntilMs - nowMs()) + " 后恢复）",
+        })
+      }
     }
 
     var totalMs = nowMs() - startedAt
@@ -1856,10 +1954,12 @@ routerAdd("POST", "/api/gw/test", function (e) {
     var lastFailStatus = 0
     var lastFailError = ""
     var bannedSkips = 0
+    var coolingSkips = 0
     for (var jf = 0; jf < jumps.length; jf++) {
       var jrow = jumps[jf]
       if (jrow.skipped) {
         if (String(jrow.error || "").indexOf("封禁") >= 0) bannedSkips++
+        if (String(jrow.error || "").indexOf("冷却") >= 0) coolingSkips++
         continue
       }
       if (!jrow.ok) {
@@ -1877,6 +1977,8 @@ routerAdd("POST", "/api/gw/test", function (e) {
         testMessage = "密钥被上游拒绝：" + lastFailError
       } else if (!upstreamTried && bannedSkips > 0) {
         testMessage = "链路上的节点都在封禁中，暂时没有可用节点"
+      } else if (!upstreamTried && coolingSkips > 0) {
+        testMessage = "链路上的节点正在冷却，暂时没有可用节点，稍后会自动恢复"
       } else {
         testMessage = "链路全部失败，请检查上游密钥或模型名"
       }
@@ -1926,6 +2028,7 @@ routerAdd("GET", "/api/gw/export", function (e) {
         base_ban_sec: Number(s.get("base_ban_sec")) || 60,
         ban_multiplier: Number(s.get("ban_multiplier")) || 2,
         max_ban_sec: Number(s.get("max_ban_sec")) || 1800,
+        cooldown_sec: Number(s.get("cooldown_sec")) > 0 ? Number(s.get("cooldown_sec")) : 15,
         reset_on_success: s.get("reset_on_success") !== false,
         node_timeout_sec: Number(s.get("node_timeout_sec")) || 30,
         max_attempts: Number(s.get("max_attempts")) || 3,
@@ -2039,6 +2142,7 @@ routerAdd("POST", "/api/gw/import", function (e) {
     srec.set("base_ban_sec", Number(st.base_ban_sec) || 60)
     srec.set("ban_multiplier", Number(st.ban_multiplier) || 2)
     srec.set("max_ban_sec", Number(st.max_ban_sec) || 1800)
+    srec.set("cooldown_sec", st.cooldown_sec === undefined ? 15 : Number(st.cooldown_sec) || 0)
     srec.set("reset_on_success", st.reset_on_success !== false)
     srec.set("node_timeout_sec", Number(st.node_timeout_sec) || 30)
     srec.set("max_attempts", Number(st.max_attempts) || 3)

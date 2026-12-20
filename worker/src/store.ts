@@ -35,6 +35,7 @@ export function mapSettings(row: Record<string, unknown>): Settings {
     base_ban_sec: Number(row.base_ban_sec ?? DEFAULT_SETTINGS.base_ban_sec),
     ban_multiplier: Number(row.ban_multiplier ?? DEFAULT_SETTINGS.ban_multiplier),
     max_ban_sec: Number(row.max_ban_sec ?? DEFAULT_SETTINGS.max_ban_sec),
+    cooldown_sec: Number(row.cooldown_sec) > 0 ? Number(row.cooldown_sec) : DEFAULT_SETTINGS.cooldown_sec,
     node_timeout_sec: Number(row.node_timeout_sec ?? DEFAULT_SETTINGS.node_timeout_sec),
     max_attempts: Number(row.max_attempts ?? DEFAULT_SETTINGS.max_attempts),
     reset_on_success: boolOf(row.reset_on_success ?? 1),
@@ -51,8 +52,8 @@ export async function getSettings(env: Env): Promise<Settings> {
     await run(
       env.DB,
       `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
-        node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
-       VALUES ('default', 'auto', 2, 30, 2, 600, 120, 6, 1, 1, 1, 1, '')`,
+        cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
+       VALUES ('default', 'auto', 2, 30, 2, 600, 15, 120, 6, 1, 1, 1, 1, '')`,
     )
     row = await first(env.DB, "SELECT * FROM settings WHERE id = 'default'")
   }
@@ -63,7 +64,7 @@ export async function patchSettings(env: Env, patch: Record<string, unknown>): P
   await getSettings(env)
   const allowed = [
     "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
-    "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
+    "cooldown_sec", "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
     "key_rotation", "stream_enabled", "gateway_key",
   ]
   const sets: string[] = []
@@ -72,7 +73,7 @@ export async function patchSettings(env: Env, patch: Record<string, unknown>): P
     if (!(field in patch)) continue
     let value: unknown = patch[field]
     if (["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled"].includes(field)) value = value ? 1 : 0
-    if (["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "node_timeout_sec", "max_attempts"].includes(field)) {
+    if (["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "cooldown_sec", "node_timeout_sec", "max_attempts"].includes(field)) {
       value = Number(value) || 0
     }
     sets.push(`${field} = ?`)
@@ -139,6 +140,7 @@ export function mapNode(row: Record<string, unknown>): NodeRow {
     fail_total: Number(row.fail_total ?? 0),
     last_error: String(row.last_error ?? ""),
     banned_until: String(row.banned_until ?? ""),
+    cooldown_until: String(row.cooldown_until ?? ""),
   }
 }
 
@@ -198,9 +200,17 @@ export async function getNode(env: Env, id: string): Promise<NodeRow | null> {
   return row ? mapNode(row) : null
 }
 
-export async function countLogsToday(env: Env): Promise<number> {
-  const midnight = new Date()
-  midnight.setUTCHours(0, 0, 0, 0)
-  const row = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM logs WHERE created >= ?", midnight.toISOString())
+/**
+ * 按调用方所在时区计算「今天」的起点（UTC 毫秒）。
+ * tzOffsetMin 与 Date.getTimezoneOffset() 相反：东八区传 480。
+ */
+export function localDayStartMs(now: number, tzOffsetMin: number): number {
+  const off = Math.max(-14 * 60, Math.min(14 * 60, Math.trunc(Number(tzOffsetMin) || 0))) * 60000
+  return Math.floor((now + off) / 86400000) * 86400000 - off
+}
+
+export async function countLogsToday(env: Env, tzOffsetMin = 0): Promise<number> {
+  const startedAt = new Date(localDayStartMs(Date.now(), tzOffsetMin)).toISOString()
+  const row = await first<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM logs WHERE created >= ?", startedAt)
   return Number(row?.n || 0)
 }

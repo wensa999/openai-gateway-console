@@ -15,6 +15,7 @@ export interface Settings {
   base_ban_sec: number
   ban_multiplier: number
   max_ban_sec: number
+  cooldown_sec: number
   node_timeout_sec: number
   max_attempts: number
   reset_on_success: boolean
@@ -30,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
   base_ban_sec: 30,
   ban_multiplier: 2,
   max_ban_sec: 600,
+  cooldown_sec: 15,
   node_timeout_sec: 120,
   max_attempts: 6,
   reset_on_success: true,
@@ -82,4 +84,5 @@ export interface NodeRow {
   fail_total: number
   last_error: string
   banned_until: string
+  cooldown_until: string
 }

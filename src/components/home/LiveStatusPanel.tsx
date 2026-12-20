@@ -7,14 +7,24 @@ import type { NodeState, useHome } from "@/pages/Home/useHome"
 
 type LiveStatusPanelProps = { p: ReturnType<typeof useHome> }
 
+function formatRemain(totalSeconds: number) {
+  const mm = Math.floor(totalSeconds / 60)
+  const ss = totalSeconds % 60
+  return `${mm < 10 ? `0${mm}` : mm}:${ss < 10 ? `0${ss}` : ss}`
+}
+
 function countdownText(node: NodeState, clock: number) {
   if (!node.bannedUntil) return ""
   const remain = new Date(node.bannedUntil).getTime() - clock
   if (remain <= 0) return "00:00"
-  const total = Math.ceil(remain / 1000)
-  const mm = Math.floor(total / 60)
-  const ss = total % 60
-  return `${mm < 10 ? `0${mm}` : mm}:${ss < 10 ? `0${ss}` : ss}`
+  return formatRemain(Math.ceil(remain / 1000))
+}
+
+function cooldownText(node: NodeState, clock: number) {
+  if (!node.cooldownUntil) return ""
+  const remain = new Date(node.cooldownUntil).getTime() - clock
+  if (remain <= 0) return ""
+  return formatRemain(Math.ceil(remain / 1000))
 }
 
 const TONE = {
@@ -105,6 +115,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
           {orderedNodes.map((node) => {
             const tone = TONE[node.nodeStatus]
             const remain = countdownText(node, p.clock)
+            const coolRemain = cooldownText(node, p.clock)
             const rate = node.successRate
             return (
               <article
@@ -136,6 +147,13 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
                   </p>
                 ) : null}
 
+                {node.nodeStatus === "cooling" && coolRemain ? (
+                  <p className="mt-1.5 font-mono text-lg font-bold text-foreground">
+                    {coolRemain}
+                    <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">后恢复调度</span>
+                  </p>
+                ) : null}
+
                 <div className="mt-1.5 flex items-center gap-2">
                   <span className="font-mono text-xs text-muted-foreground">成功率</span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
@@ -150,11 +168,14 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
                 </div>
 
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-muted-foreground">
-                  <span>失败 {node.failCount}</span>
-                  <span className="text-muted-foreground/60">/</span>
-                  <span>累计 {node.failTotal}</span>
-                  <span className="text-muted-foreground/60">/</span>
+                  <span>成功 {node.okCount}</span>
+                  <span className="text-muted-foreground/60">·</span>
+                  <span>失败 {node.failTotal}</span>
+                  <span className="text-muted-foreground/60">·</span>
                   <span>封禁 {node.banCount} 次</span>
+                  {node.failCount > 0 ? (
+                    <span className="text-destructive">· 连续失败 {node.failCount}</span>
+                  ) : null}
                 </div>
 
                 {node.lastError ? (

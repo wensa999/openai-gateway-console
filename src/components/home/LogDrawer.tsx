@@ -49,7 +49,9 @@ export function LogDrawer({ p }: LogDrawerProps) {
         </DialogHeader>
 
         <div className="flex items-center justify-between">
-          <span className="font-mono text-xs text-muted-foreground">{p.logHistory.length} 条记录</span>
+          <span className="font-mono text-xs text-muted-foreground">
+            最近 {p.logHistory.length} 条 · 今日 {p.summary.todayRequests} 次请求
+          </span>
           <Button type="button" variant="outline" size="sm" onClick={() => void p.clearLogs()}>
             <Trash2 className="mr-1.5 h-3.5 w-3.5" />
             清空日志

@@ -174,13 +174,13 @@ async function nodeSuccess(env: Env, node: NodeRow, resetOnOk: boolean): Promise
   if (resetOnOk) {
     await run(
       env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '', fail_count = 0, ban_count = 0 WHERE id = ?",
+      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '', cooldown_until = '', fail_count = 0, ban_count = 0 WHERE id = ?",
       node.id,
     )
   } else {
     await run(
       env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '' WHERE id = ?",
+      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '', cooldown_until = '' WHERE id = ?",
       node.id,
     )
   }
@@ -198,7 +198,7 @@ async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Se
     const until = new Date(nowMs() + duration * 1000).toISOString()
     await run(
       env.DB,
-      "UPDATE chain_nodes SET fail_count = 0, fail_total = ?, last_error = ?, ban_count = ?, banned_until = ? WHERE id = ?",
+      "UPDATE chain_nodes SET fail_count = 0, fail_total = ?, last_error = ?, ban_count = ?, banned_until = ?, cooldown_until = '' WHERE id = ?",
       failTotal,
       lastError,
       banCount,
@@ -206,15 +206,38 @@ async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Se
       node.id,
     )
   } else {
+    // 未到封禁阈值：进入一段可配置的冷却期，冷却期内优先使用其它节点
+    let cooldownUntil = ""
+    const cooldownSec = Math.max(0, Number(settings.cooldown_sec) || 0)
+    if (cooldownSec > 0) cooldownUntil = new Date(nowMs() + cooldownSec * 1000).toISOString()
     await run(
       env.DB,
-      "UPDATE chain_nodes SET fail_count = ?, fail_total = ?, last_error = ? WHERE id = ?",
+      "UPDATE chain_nodes SET fail_count = ?, fail_total = ?, last_error = ?, cooldown_until = ? WHERE id = ?",
       failCount,
       failTotal,
       lastError,
+      cooldownUntil,
       node.id,
     )
   }
+}
+
+/**
+ * 节点尝试顺序：正常节点按原顺序先试，冷却中的节点挪到末尾（按冷却结束时间从早到晚）。
+ * 这样冷却节点平时不参与调度，只有在其它节点都不可用时才作为兜底被尝试。
+ */
+function orderNodesForAttempt(nodes: NodeRow[], startIndex: number): NodeRow[] {
+  const now = nowMs()
+  const preferred: NodeRow[] = []
+  const cooling: Array<{ node: NodeRow; until: number }> = []
+  for (let i = startIndex; i < nodes.length; i++) {
+    const node = nodes[i]
+    const until = parseMs(node.cooldown_until)
+    if (until > now) cooling.push({ node, until })
+    else preferred.push(node)
+  }
+  cooling.sort((a, b) => a.until - b.until)
+  return preferred.concat(cooling.map((item) => item.node))
 }
 
 interface LogDetail {
@@ -304,6 +327,7 @@ export async function handleGateway(
     let upstreamTried = false
 
     const { chain, nodes, startIndex } = await resolveTarget(env, requested, chainParam)
+    const attemptNodes = orderNodesForAttempt(nodes, startIndex)
 
     let attempts = 0
     let nodeAttempts = 0
@@ -315,9 +339,8 @@ export async function handleGateway(
 
     let successResponse: Response | null = null
 
-    for (let ni = startIndex; ni < nodes.length; ni++) {
+    for (const node of attemptNodes) {
       if (nodeAttempts >= settings.max_attempts) break
-      const node = nodes[ni]
       if (!node.enabled) continue
       if (requestHasImage && !node.vision) {
         skippedNoVision++
@@ -669,7 +692,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
     let attempts = 0
     let nodeAttempts = 0
 
-    for (const node of nodes) {
+    for (const node of orderNodesForAttempt(nodes, 0)) {
       if (nodeAttempts >= settings.max_attempts) break
       if (!node.enabled) continue
       if (requestHasImage && !node.vision) {
@@ -1151,11 +1174,12 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
     let banCleared = false
     if (okCount > 0) {
       const wasBanned = String(node.banned_until || "") !== ""
+      const wasCooling = parseMs(node.cooldown_until) > nowMs()
       const hadFail = node.fail_count > 0
-      if (wasBanned || hadFail) {
+      if (wasBanned || wasCooling || hadFail) {
         await run(
           env.DB,
-          "UPDATE chain_nodes SET banned_until = '', fail_count = 0, ban_count = 0, last_error = '' WHERE id = ?",
+          "UPDATE chain_nodes SET banned_until = '', cooldown_until = '', fail_count = 0, ban_count = 0, last_error = '' WHERE id = ?",
           node.id,
         )
         banCleared = true

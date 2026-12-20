@@ -2,7 +2,7 @@
 // pb_hooks/gw_settings.pb.js — 业务 collection + REST CRUD 路由 (self-contained)
 //
 // 由 mcp__rh-pb-hooks__install_business_collection 装. 不要直接 Read+Write 这个文件.
-// 业务字段: failed_threshold:number, base_ban_sec:number, ban_multiplier:number, max_ban_sec:number, reset_on_success:bool, node_timeout_sec:number, max_attempts:number, gateway_key:text, failover_enabled:bool, key_rotation:bool, stream_enabled:bool
+// 业务字段: failed_threshold:number, base_ban_sec:number, ban_multiplier:number, max_ban_sec:number, reset_on_success:bool, node_timeout_sec:number, max_attempts:number, gateway_key:text, failover_enabled:bool, key_rotation:bool, stream_enabled:bool, cooldown_sec:number
 // 路由: list,get,create,update,delete
 // list filter 字段: (none)
 // list 默认排序: -created
@@ -38,6 +38,7 @@ onBootstrap(function (e) {
       addField({ name: 'failover_enabled', type: 'bool' })
       addField({ name: 'key_rotation', type: 'bool' })
       addField({ name: 'stream_enabled', type: 'bool' })
+      addField({ name: 'cooldown_sec', type: 'number' })
       addField({ name: "created", type: "autodate", onCreate: true })
       addField({ name: "updated", type: "autodate", onCreate: true, onUpdate: true })
       if (changed) {
@@ -61,6 +62,7 @@ onBootstrap(function (e) {
           { name: 'failover_enabled', type: 'bool' },
           { name: 'key_rotation', type: 'bool' },
           { name: 'stream_enabled', type: 'bool' },
+          { name: 'cooldown_sec', type: 'number' },
           { name: "created", type: "autodate", onCreate: true },
           { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
         ],
@@ -93,6 +95,7 @@ routerAdd("GET", "/api/gw_settings", function (e) {
           { name: 'failover_enabled', type: 'bool' },
           { name: 'key_rotation', type: 'bool' },
           { name: 'stream_enabled', type: 'bool' },
+          { name: 'cooldown_sec', type: 'number' },
         { name: "created", type: "autodate", onCreate: true },
         { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
       ],
@@ -140,7 +143,7 @@ routerAdd("GET", "/api/gw_settings/{id}", function (e) {
     return e.json(500, { error: "get_failed", message: msg, fingerprint: msg.substring(0, 80) })
   }
 })
-// POST /api/gw_settings  body 字段: failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec, reset_on_success, node_timeout_sec, max_attempts, gateway_key, failover_enabled, key_rotation, stream_enabled
+// POST /api/gw_settings  body 字段: failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec, reset_on_success, node_timeout_sec, max_attempts, gateway_key, failover_enabled, key_rotation, stream_enabled, cooldown_sec
 routerAdd("POST", "/api/gw_settings", function (e) {
   function ensureCollLocal() {
     try { return $app.findCollectionByNameOrId("gw_settings") } catch (_) {}
@@ -160,6 +163,7 @@ routerAdd("POST", "/api/gw_settings", function (e) {
           { name: 'failover_enabled', type: 'bool' },
           { name: 'key_rotation', type: 'bool' },
           { name: 'stream_enabled', type: 'bool' },
+          { name: 'cooldown_sec', type: 'number' },
         { name: "created", type: "autodate", onCreate: true },
         { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
       ],
@@ -182,6 +186,7 @@ routerAdd("POST", "/api/gw_settings", function (e) {
     rec.set("failover_enabled", !!body.failover_enabled)
     rec.set("key_rotation", !!body.key_rotation)
     rec.set("stream_enabled", !!body.stream_enabled)
+    rec.set("cooldown_sec", (body.cooldown_sec === undefined || body.cooldown_sec === null) ? 0 : Number(body.cooldown_sec))
     $app.save(rec)
     return e.json(200, rec.publicExport())
   } catch (err) {
@@ -210,6 +215,7 @@ routerAdd("PATCH", "/api/gw_settings/{id}", function (e) {
     if ("failover_enabled" in body) rec.set("failover_enabled", !!body.failover_enabled)
     if ("key_rotation" in body) rec.set("key_rotation", !!body.key_rotation)
     if ("stream_enabled" in body) rec.set("stream_enabled", !!body.stream_enabled)
+    if ("cooldown_sec" in body) rec.set("cooldown_sec", (body.cooldown_sec === undefined || body.cooldown_sec === null) ? 0 : Number(body.cooldown_sec))
     $app.save(rec)
     return e.json(200, rec.publicExport())
   } catch (err) {
