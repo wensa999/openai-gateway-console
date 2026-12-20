@@ -21,9 +21,10 @@ import {
   probeOrigin,
   serveUpload,
 } from "./gateway"
+import { ADMIN_MIN_LENGTH, adminMode, checkAdminToken, setupAdminToken } from "./auth"
 import { ensureSchema } from "./schema"
 import type { Env } from "./types"
-import { CORS_HEADERS, fail } from "./util"
+import { CORS_HEADERS, fail, json } from "./util"
 
 const COLLECTION_NAMES = ["gw_origins", "gw_keys", "gw_chains", "gw_chain_nodes", "gw_settings", "gw_logs"]
 
@@ -52,11 +53,6 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS })
     }
 
-    // 管理口令：配置了 ADMIN_TOKEN 才启用，网关 /v1 不受影响
-    if (env.ADMIN_TOKEN && needsAdminAuth(path) && adminTokenFrom(request) !== env.ADMIN_TOKEN) {
-      return fail(401, "需要管理口令", { error: "admin_unauthorized", fingerprint: "gw-admin" })
-    }
-
     // 一键部署：D1 是空库，第一个业务请求到达时自动建表
     if (path.startsWith("/api/") || path.startsWith("/v1/")) {
       try {
@@ -65,6 +61,38 @@ export default {
         const message = String((err as Error)?.message || err)
         return fail(500, "数据库初始化失败：" + message, { error: "db_init_failed", fingerprint: "gw-db" })
       }
+    }
+
+    const isAuthRoute = path === "/api/gw/auth/status" || path === "/api/gw/auth/setup"
+
+    // 管理口令：优先用部署变量；未配置时首次访问可自行设置。网关 /v1 不受影响
+    if (needsAdminAuth(path) && !isAuthRoute) {
+      if ((await adminMode(env)) === "setup") {
+        return fail(401, "管理台尚未设置口令", { error: "admin_setup_required", fingerprint: "gw-admin" })
+      }
+      if (!(await checkAdminToken(env, adminTokenFrom(request)))) {
+        return fail(401, "需要管理口令", { error: "admin_unauthorized", fingerprint: "gw-admin" })
+      }
+    }
+
+    if (isAuthRoute) {
+      if (path === "/api/gw/auth/status" && request.method === "GET") {
+        return json({ mode: await adminMode(env), min_length: ADMIN_MIN_LENGTH })
+      }
+      if (path === "/api/gw/auth/setup" && request.method === "POST") {
+        let token = ""
+        try {
+          const body = (await request.json()) as { token?: unknown }
+          token = typeof body?.token === "string" ? body.token.trim() : ""
+        } catch {
+          token = ""
+        }
+        if (!token) return fail(400, `请设置至少 ${ADMIN_MIN_LENGTH} 位口令`)
+        const result = await setupAdminToken(env, token)
+        if (!result.ok) return fail(400, result.message)
+        return json({ ok: true })
+      }
+      return fail(405, "Method Not Allowed")
     }
 
     try {

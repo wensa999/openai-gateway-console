@@ -71,6 +71,12 @@ CREATE TABLE IF NOT EXISTS logs (
   created TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS admin_auth (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_keys_origin ON keys (origin);
 CREATE INDEX IF NOT EXISTS idx_nodes_chain ON chain_nodes (chain_id);
 CREATE INDEX IF NOT EXISTS idx_logs_created ON logs (created);

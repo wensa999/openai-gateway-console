@@ -6,7 +6,18 @@ import { Input } from "@/components/ui/input"
 import { getAdminToken, setAdminToken } from "@/lib/adminAuth"
 import { getPocketBaseUrl } from "@/lib/pb"
 
-type GateStatus = "checking" | "ready" | "locked" | "error"
+type GateStatus = "checking" | "ready" | "locked" | "setup" | "error"
+
+type AuthStatus = { mode: "env" | "db" | "setup"; min_length: number }
+
+async function fetchAuthStatus(): Promise<AuthStatus | null> {
+  const res = await fetch(`${getPocketBaseUrl()}/api/gw/auth/status`)
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`管理接口返回 ${res.status}`)
+  const body = (await res.json()) as Partial<AuthStatus>
+  const mode = body?.mode === "env" || body?.mode === "db" || body?.mode === "setup" ? body.mode : "db"
+  return { mode, min_length: Number(body?.min_length) || 6 }
+}
 
 async function verifyToken(token: string): Promise<boolean> {
   const headers: Record<string, string> = {}
@@ -17,29 +28,57 @@ async function verifyToken(token: string): Promise<boolean> {
   return true
 }
 
+async function submitSetup(token: string): Promise<void> {
+  const res = await fetch(`${getPocketBaseUrl()}/api/gw/auth/setup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
+  const body = (await res.json().catch(() => ({}))) as { message?: string }
+  if (!res.ok) throw new Error(body?.message || `设置失败（${res.status}）`)
+}
+
 export function AdminGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<GateStatus>("checking")
+  const [mode, setMode] = useState<AuthStatus["mode"]>("db")
+  const [minLength, setMinLength] = useState(6)
   const [token, setToken] = useState("")
+  const [confirm, setConfirm] = useState("")
   const [message, setMessage] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     let alive = true
-    verifyToken(getAdminToken())
-      .then((ok) => {
+    ;(async () => {
+      try {
+        const info = await fetchAuthStatus()
+        if (!alive) return
+        // 本地 PocketBase 版没有口令接口，沿用“能进就进”的旧行为
+        if (!info) {
+          const ok = await verifyToken(getAdminToken())
+          if (alive) setStatus(ok ? "ready" : "locked")
+          return
+        }
+        setMode(info.mode)
+        setMinLength(info.min_length)
+        if (info.mode === "setup") {
+          setStatus("setup")
+          return
+        }
+        const ok = await verifyToken(getAdminToken())
         if (alive) setStatus(ok ? "ready" : "locked")
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!alive) return
         setStatus("error")
         setMessage(err instanceof Error ? err.message : "管理接口连接失败")
-      })
+      }
+    })()
     return () => {
       alive = false
     }
   }, [])
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  async function onSubmitLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!token.trim() || submitting) return
     setSubmitting(true)
@@ -59,7 +98,33 @@ export function AdminGate({ children }: { children: ReactNode }) {
     }
   }
 
+  async function onSubmitSetup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting) return
+    if (token.trim().length < minLength) {
+      setMessage(`口令至少 ${minLength} 位`)
+      return
+    }
+    if (token !== confirm) {
+      setMessage("两次输入的口令不一致")
+      return
+    }
+    setSubmitting(true)
+    setMessage("")
+    try {
+      await submitSetup(token.trim())
+      setAdminToken(token.trim())
+      setStatus("ready")
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "设置失败，请稍后重试")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   if (status === "ready") return <>{children}</>
+
+  const isSetup = status === "setup"
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4">
@@ -71,7 +136,9 @@ export function AdminGate({ children }: { children: ReactNode }) {
           </div>
           <div>
             <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">GATEWAY CONSOLE</p>
-            <h1 className="font-display text-lg font-semibold text-foreground">管理台已锁定</h1>
+            <h1 className="font-display text-lg font-semibold text-foreground">
+              {isSetup ? "设置管理口令" : "管理台已锁定"}
+            </h1>
           </div>
         </div>
 
@@ -88,9 +155,11 @@ export function AdminGate({ children }: { children: ReactNode }) {
             </Button>
           </div>
         ) : (
-          <form className="mt-6 space-y-3" onSubmit={onSubmit}>
+          <form className="mt-6 space-y-3" onSubmit={isSetup ? onSubmitSetup : onSubmitLogin}>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              请输入部署时设置的管理口令。它只用于管理台，不影响给 agent 使用的网关密钥。
+              {isSetup
+                ? `首次使用，先设置一个只有你知道的管理口令。它只用于管理台，不影响给 agent 使用的网关密钥。`
+                : "请输入部署时设置的管理口令。它只用于管理台，不影响给 agent 使用的网关密钥。"}
             </p>
             <div className="relative">
               <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -99,16 +168,38 @@ export function AdminGate({ children }: { children: ReactNode }) {
                 type="password"
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
-                placeholder="管理口令"
+                placeholder={isSetup ? `管理口令（至少 ${minLength} 位）` : "管理口令"}
                 className="pl-9"
-                autoComplete="current-password"
+                autoComplete={isSetup ? "new-password" : "current-password"}
               />
             </div>
+            {isSetup ? (
+              <Input
+                type="password"
+                value={confirm}
+                onChange={(event) => setConfirm(event.target.value)}
+                placeholder="再输入一次"
+                autoComplete="new-password"
+              />
+            ) : null}
             {message ? <p className="text-sm text-destructive">{message}</p> : null}
-            <Button type="submit" className="w-full" disabled={!token.trim() || submitting}>
-              {submitting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-1.5 h-4 w-4" />}
-              进入管理台
+            <Button
+              type="submit"
+              className="w-full"
+              disabled={!token.trim() || submitting || (isSetup && !confirm.trim())}
+            >
+              {submitting ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="mr-1.5 h-4 w-4" />
+              )}
+              {isSetup ? "保存并进入" : "进入管理台"}
             </Button>
+            {isSetup && mode === "setup" ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                设置后若忘记口令，可在 Cloudflare 的 Worker 变量里添加 ADMIN_TOKEN 覆盖。
+              </p>
+            ) : null}
           </form>
         )}
       </div>

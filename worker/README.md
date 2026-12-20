@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wensa999/openai-gateway-console)
 
-点按钮授权 GitHub 后直接 Deploy：Cloudflare 会自动创建 D1 并绑定，构建时先打包前端再部署 Worker。首次请求会自动建表，不需要执行任何迁移命令。部署页面提示填写 `ADMIN_TOKEN` 时填一个管理口令，之后打开管理台需要先输入它。
+点按钮授权 GitHub 后直接 Deploy：Cloudflare 会自动创建 D1 并绑定，构建时先打包前端再部署 Worker。首次请求会自动建表，不需要执行任何迁移命令。部署完成后第一次打开管理台，会让你设置一个管理口令（只保存哈希）；也可以在部署页面填 `ADMIN_TOKEN` 预先指定。
 
 默认不创建 R2，测试台上传会提示未配置；需要附件时在根目录 `wrangler.toml` 取消 R2 三行注释后重新部署。
 
@@ -43,7 +43,7 @@ npx wrangler d1 create openai-gateway
 # 可选：R2（附件上传用；不需要上传可以删掉 worker/wrangler.toml 里的 r2_buckets）
 npx wrangler r2 bucket create openai-gateway-uploads
 
-# 可选：管理台口令；不设置则管理接口不设防
+# 可选：预设管理台口令（不设置则首次打开管理台时自行设置）
 npx wrangler secret put ADMIN_TOKEN
 
 # 部署；首次请求会自动建表，不需要手动执行 schema
@@ -78,12 +78,12 @@ npm run dev         # wrangler dev，默认 http://localhost:8787
 
 ## 安全建议
 
-管理接口（`/api/gw/*`、`/api/gw_*`）由 `ADMIN_TOKEN` 保护；**没配置这个变量时不设防**，任何知道地址的人都能改配置、看掩码密钥。公网部署请至少二选一：
+管理接口（`/api/gw/*`、`/api/gw_*`）默认要求口令：首次打开管理台时设置，口令只以 SHA-256 哈希存在 D1。也可以设置 Worker 变量 `ADMIN_TOKEN` 预先指定，它优先级最高，可用来覆盖忘记的口令。
 
-1. **设置管理口令**：在 Worker 的变量与密钥里添加 `ADMIN_TOKEN`，重新部署后管理台会要求输入。网关 `/v1/*` 不受影响。
+1. **管理口令**：首次访问自行设置，或在 Worker 的变量与密钥里添加 `ADMIN_TOKEN`。网关 `/v1/*` 不受影响。
 2. **Cloudflare Access**：给整个域名加访问策略，只允许自己的邮箱登录。可以和口令一起用。
 
-想让 `/v1/*` 完全公开、只保护管理台时，用口令最省事；需要浏览器层面的登录页时用 Access。
+注意：首次访问谁先设置谁就成为管理员；公网正式使用建议直接用 `ADMIN_TOKEN` 指定，避免被别人抢先设置。想让 `/v1/*` 完全公开、只保护管理台时，用口令最省事；需要浏览器层面的登录页时用 Access。
 
 网关自身的访问密钥在「网关设置」里生成（`sk-gw-...`），它只保护 `/v1/*` 调用，不保护管理接口。
 
