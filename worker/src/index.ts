@@ -21,6 +21,7 @@ import {
   probeOrigin,
   serveUpload,
 } from "./gateway"
+import { ensureSchema } from "./schema"
 import type { Env } from "./types"
 import { CORS_HEADERS, fail } from "./util"
 
@@ -36,6 +37,16 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS })
+    }
+
+    // 一键部署：D1 是空库，第一个业务请求到达时自动建表
+    if (path.startsWith("/api/") || path.startsWith("/v1/")) {
+      try {
+        await ensureSchema(env)
+      } catch (err) {
+        const message = String((err as Error)?.message || err)
+        return fail(500, "数据库初始化失败：" + message, { error: "db_init_failed", fingerprint: "gw-db" })
+      }
     }
 
     try {

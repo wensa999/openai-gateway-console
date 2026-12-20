@@ -4,8 +4,18 @@
 
 支持两种部署方式：
 
-- **纯 Cloudflare（推荐）**：一个 Worker + D1 + R2，静态页面与接口同域，全球边缘节点，**支持真正的逐字流式输出**，无需服务器。
+- **纯 Cloudflare（推荐）**：一个 Worker + D1（可选 R2），静态页面与接口同域，全球边缘节点，**支持真正的逐字流式输出**，无需服务器。
 - **本地单机**：PocketBase 单文件 + 静态前端，数据落在本地 SQLite，适合内网或个人机器。
+
+## 一键部署到 Cloudflare
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wensa999/openai-gateway-console)
+
+1. 点上面的按钮，授权 GitHub；Cloudflare 会把仓库复制一份到你的账号。
+2. 直接点 **Deploy**。D1 数据库会自动创建并绑定，不需要填任何环境变量，也不需要手动建表。
+3. 部署完成后打开分配的域名，进入「网关设置」生成访问密钥，再添加上游地址和密钥即可使用。
+
+默认不创建 R2，测试台的附件上传会提示未配置；需要上传图片/文件时，在根目录 `wrangler.toml` 里取消 R2 三行注释并重新部署即可。管理接口默认没有登录保护，公网使用请按下方「数据安全」加一层 Cloudflare Access。
 
 ## 特性
 
@@ -29,13 +39,13 @@
 | 层 | 技术 |
 |---|---|
 | 前端 | React 19 · TypeScript · Vite · Tailwind CSS 3 · shadcn/ui |
-| 后端（云） | Cloudflare Workers · D1（SQLite）· R2（附件） |
+| 后端（云） | Cloudflare Workers · D1（SQLite）· R2（可选附件） |
 | 后端（本地） | PocketBase 0.38（单文件，内嵌 SQLite）· Goja JS 钩子 |
 | 运行 | Node.js 18+（构建）· 现代浏览器 |
 
-## 部署到 Cloudflare Workers（推荐）
+## 手动部署（可选）
 
-前置：Node.js 18+、一个 Cloudflare 账号（免费额度足够个人使用）。
+不想用一键按钮时，可以在本地跑同样的流程。前置：Node.js 18+、一个 Cloudflare 账号。
 
 ```bash
 # 1. 构建前端（在项目根目录）
@@ -47,18 +57,17 @@ cd worker
 npm install
 npx wrangler login
 
-# 3. 创建 D1 数据库，把返回的 database_id 填进 wrangler.toml
+# 3. 创建 D1 数据库，把返回的 database_id 填进 worker/wrangler.toml
 npx wrangler d1 create openai-gateway
 
-# 4. 创建 R2 存储桶（用于测试台附件上传）
+# 4. 可选：创建 R2 存储桶（用于测试台附件上传）
 npx wrangler r2 bucket create openai-gateway-uploads
 
-# 5. 初始化数据表
-npm run db:init:remote
-
-# 6. 部署
+# 5. 部署（首次请求会自动建表，不需要手动初始化）
 npm run deploy
 ```
+
+根目录的 `wrangler.toml` 供一键部署使用；本地开发与手动部署使用 `worker/wrangler.toml`。
 
 部署完成后的域名就是管理台与网关地址：
 
@@ -139,7 +148,9 @@ worker/              Cloudflare Workers 后端（推荐部署方式）
   src/index.ts       入口与路由
   src/admin.ts       管理接口（状态 / 配置 / 导出导入 / CRUD）
   src/gateway.ts     选链、密钥轮询、故障转移、封禁、流式转发
-  schema.sql         D1 建表脚本
+  src/schema.ts      D1 表结构与首次请求自动建表
+  schema.sql         同一份表结构，供手动初始化参考
+wrangler.toml        一键部署配置（Cloudflare Workers Builds 读取）
 server/
   pb_hooks/          本地部署用的 PocketBase 路由与业务表钩子
   serve.mjs          本地零依赖静态服务器 + /__pb 代理

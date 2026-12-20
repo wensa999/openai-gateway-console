@@ -1,4 +1,5 @@
--- Cloudflare D1 初始化脚本（幂等，可重复执行）
+-- Cloudflare D1 表结构（幂等）
+-- 运行时由 src/schema.ts 在首次请求自动执行；本文件仅供手动初始化或查看结构。
 CREATE TABLE IF NOT EXISTS origins (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL DEFAULT '',

@@ -1,6 +1,14 @@
 # Cloudflare Workers 后端
 
-纯 Cloudflare 部署：一个 Worker 同时承载静态页面、管理接口与 OpenAI 兼容网关，数据在 D1，附件在 R2。
+纯 Cloudflare 部署：一个 Worker 同时承载静态页面、管理接口与 OpenAI 兼容网关，数据在 D1，附件可选放 R2。
+
+## 一键部署
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wensa999/openai-gateway-console)
+
+点按钮授权 GitHub 后直接 Deploy：Cloudflare 会自动创建 D1 并绑定，构建时先打包前端再部署 Worker。首次请求会自动建表，不需要执行任何迁移命令。部署完成后打开域名即可进入管理台。
+
+默认不创建 R2，测试台上传会提示未配置；需要附件时在根目录 `wrangler.toml` 取消 R2 三行注释后重新部署。
 
 ## 它做了什么
 
@@ -12,7 +20,7 @@
 - **真流式**：`stream: true` 时直接把上游 SSE 流回传给调用方，不做缓冲。
 - **测试台 / 测活 / 导出导入 / 日志**：与本地版行为一致。
 
-## 一次性准备
+## 手动部署
 
 在项目根目录先构建前端：
 
@@ -30,13 +38,13 @@ npx wrangler login
 
 # D1
 npx wrangler d1 create openai-gateway
-# 把输出的 database_id 填进 wrangler.toml
+# 把输出的 database_id 填进 worker/wrangler.toml
 
-# R2（附件上传用；不需要上传可以不建，但 wrangler 配置里要先删掉 r2_buckets）
+# 可选：R2（附件上传用；不需要上传可以删掉 worker/wrangler.toml 里的 r2_buckets）
 npx wrangler r2 bucket create openai-gateway-uploads
 
-# 建表
-npm run db:init:remote
+# 部署；首次请求会自动建表，不需要手动执行 schema
+npm run deploy
 ```
 
 ## 部署
@@ -57,11 +65,13 @@ Wrangler 会把 `../dist` 作为静态资源一起上传。部署后：
 ## 本地开发
 
 ```bash
-npm run db:init     # 初始化本地 D1
+# 先在项目根目录执行 pnpm build
+cd worker
+npm install
 npm run dev         # wrangler dev，默认 http://localhost:8787
 ```
 
-`wrangler dev` 会读取 `wrangler.toml` 里的绑定；R2 在本地是模拟存储。
+首次请求会自动建表。`wrangler dev` 会读取 `worker/wrangler.toml` 里的绑定；R2 在本地是模拟存储。
 
 ## 安全建议
 
