@@ -35,6 +35,7 @@ templates/
 .npmrc
 
 # Cloudflare 本地状态与密钥
+.wrangler/
 worker/.wrangler/
 worker/.dev.vars
 worker/node_modules/
