@@ -115,7 +115,7 @@ npm run deploy
 
 ```bash
 curl http://127.0.0.1:8080/__pb/api/gw/v1/chat/completions \
-  -H "Authorization: Bearer sk-gw-你的密钥" \
+  -H "Authorization: Bearer <你的网关密钥>" \
   -H "Content-Type: application/json" \
   -d '{"model":"auto","messages":[{"role":"user","content":"你好"}]}'
 ```
@@ -126,7 +126,7 @@ curl http://127.0.0.1:8080/__pb/api/gw/v1/chat/completions \
 
   ```python
   from openai import OpenAI
-  client = OpenAI(base_url="http://127.0.0.1:8080/__pb/api/gw/v1", api_key="sk-gw-你的密钥")
+  client = OpenAI(base_url="http://127.0.0.1:8080/__pb/api/gw/v1", api_key="<你的网关密钥>")
   print(client.chat.completions.create(model="auto", messages=[{"role": "user", "content": "你好"}]))
   ```
 
