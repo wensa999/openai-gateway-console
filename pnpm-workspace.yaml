@@ -1,3 +1,5 @@
+packages:
+  - "."
 verifyDepsBeforeRun: false
 allowBuilds:
   '@parcel/watcher': true
