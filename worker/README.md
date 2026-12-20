@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wensa999/openai-gateway-console)
 
-点按钮授权 GitHub 后直接 Deploy：Cloudflare 会自动创建 D1 并绑定，构建时先打包前端再部署 Worker。首次请求会自动建表，不需要执行任何迁移命令。部署完成后打开域名即可进入管理台。
+点按钮授权 GitHub 后直接 Deploy：Cloudflare 会自动创建 D1 并绑定，构建时先打包前端再部署 Worker。首次请求会自动建表，不需要执行任何迁移命令。部署页面提示填写 `ADMIN_TOKEN` 时填一个管理口令，之后打开管理台需要先输入它。
 
 默认不创建 R2，测试台上传会提示未配置；需要附件时在根目录 `wrangler.toml` 取消 R2 三行注释后重新部署。
 
@@ -43,6 +43,9 @@ npx wrangler d1 create openai-gateway
 # 可选：R2（附件上传用；不需要上传可以删掉 worker/wrangler.toml 里的 r2_buckets）
 npx wrangler r2 bucket create openai-gateway-uploads
 
+# 可选：管理台口令；不设置则管理接口不设防
+npx wrangler secret put ADMIN_TOKEN
+
 # 部署；首次请求会自动建表，不需要手动执行 schema
 npm run deploy
 ```
@@ -75,10 +78,12 @@ npm run dev         # wrangler dev，默认 http://localhost:8787
 
 ## 安全建议
 
-管理接口（`/api/gw/*`、`/api/gw_*`）默认和原 PocketBase 版一样**没有登录**，任何知道地址的人都能改配置、看掩码密钥。公网部署请二选一：
+管理接口（`/api/gw/*`、`/api/gw_*`）由 `ADMIN_TOKEN` 保护；**没配置这个变量时不设防**，任何知道地址的人都能改配置、看掩码密钥。公网部署请至少二选一：
 
-1. **Cloudflare Access**：给整个域名加访问策略，只允许自己的邮箱登录。最省事，推荐。
-2. **拆分域名 / 路径**：管理台用 Access 保护，`/v1/*` 保持公开给 agent 调用。
+1. **设置管理口令**：在 Worker 的变量与密钥里添加 `ADMIN_TOKEN`，重新部署后管理台会要求输入。网关 `/v1/*` 不受影响。
+2. **Cloudflare Access**：给整个域名加访问策略，只允许自己的邮箱登录。可以和口令一起用。
+
+想让 `/v1/*` 完全公开、只保护管理台时，用口令最省事；需要浏览器层面的登录页时用 Access。
 
 网关自身的访问密钥在「网关设置」里生成（`sk-gw-...`），它只保护 `/v1/*` 调用，不保护管理接口。
 

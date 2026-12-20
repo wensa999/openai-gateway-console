@@ -27,6 +27,19 @@ import { CORS_HEADERS, fail } from "./util"
 
 const COLLECTION_NAMES = ["gw_origins", "gw_keys", "gw_chains", "gw_chain_nodes", "gw_settings", "gw_logs"]
 
+function adminTokenFrom(request: Request): string {
+  const header = request.headers.get("x-admin-token")
+  if (header) return header.trim()
+  const auth = request.headers.get("authorization") || ""
+  return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : ""
+}
+
+function needsAdminAuth(path: string): boolean {
+  // 网关调用走自己的网关密钥，不占管理口令
+  if (path.startsWith("/v1/") || path.startsWith("/api/gw/v1/")) return false
+  return path.startsWith("/api/")
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
@@ -37,6 +50,11 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS })
+    }
+
+    // 管理口令：配置了 ADMIN_TOKEN 才启用，网关 /v1 不受影响
+    if (env.ADMIN_TOKEN && needsAdminAuth(path) && adminTokenFrom(request) !== env.ADMIN_TOKEN) {
+      return fail(401, "需要管理口令", { error: "admin_unauthorized", fingerprint: "gw-admin" })
     }
 
     // 一键部署：D1 是空库，第一个业务请求到达时自动建表

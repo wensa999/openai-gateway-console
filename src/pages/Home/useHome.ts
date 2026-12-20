@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { adminHeaders, getAdminToken } from "@/lib/adminAuth"
 import { getPocketBaseUrl } from "@/lib/pb"
 
 export type OriginRow = {
@@ -286,9 +287,13 @@ const DEFAULT_SETTINGS: Settings = {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (!headers.has("content-type")) headers.set("content-type", "application/json")
+  const token = getAdminToken()
+  if (token) headers.set("x-admin-token", token)
   const res = await fetch(`${getPocketBaseUrl()}${path}`, {
-    headers: { "content-type": "application/json" },
     ...init,
+    headers,
   })
   const rawText = await res.text()
   let parsed: unknown = null
@@ -662,6 +667,7 @@ export function useHome() {
         form.append("file", outgoing)
         const res = await fetch(`${getPocketBaseUrl()}/api/gw/upload`, {
           method: "POST",
+          headers: adminHeaders(),
           body: form,
         })
         const rawText = await res.text()
@@ -1240,10 +1246,17 @@ export function useHome() {
   const attachmentsUploading = attachments.filter((row) => row.status === "uploading").length
   const attachmentsReady = attachments.filter((row) => row.status === "done").length
   const streamAllowed = settings.stream_enabled !== false
-  const gatewayLocalBase = "http://127.0.0.1:7000/api/gw/v1"
+  const isLocalDirect = (() => {
+    if (typeof window === "undefined") return false
+    const host = window.location.hostname
+    const port = window.location.port
+    const localHost = host === "localhost" || host === "127.0.0.1" || host === "[::1]"
+    return localHost && (port === "8000" || port === "8080" || port === "5173")
+  })()
+  const gatewayLocalBase = isLocalDirect ? "http://127.0.0.1:7000/api/gw/v1" : ""
   const previewOrigin = typeof window !== "undefined" ? window.location.origin : ""
   const gatewayPreviewBase = `${previewOrigin}${getPocketBaseUrl()}/api/gw/v1`
-  const gatewayEndpoint = gatewayPreviewBase
+  const gatewayEndpoint = gatewayLocalBase || gatewayPreviewBase
 
   return {
     origins,
@@ -1280,6 +1293,7 @@ export function useHome() {
     modelDrawerOriginId,
     testStream,
     replaying,
+    isLocalDirect,
     gatewayLocalBase,
     gatewayPreviewBase,
     gatewayEndpoint,

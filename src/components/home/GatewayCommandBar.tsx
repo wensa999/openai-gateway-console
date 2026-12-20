@@ -1,8 +1,9 @@
 import { useRef, useState } from "react"
-import { Copy, Download, Laptop, Plug, Radio, RefreshCw, ScrollText, Upload } from "lucide-react"
+import { Copy, Download, Laptop, Lock, Plug, Radio, RefreshCw, ScrollText, Upload } from "lucide-react"
 
 import { ConnectDrawer } from "@/components/home/ConnectDrawer"
 import { Button } from "@/components/ui/button"
+import { clearAdminToken, getAdminToken } from "@/lib/adminAuth"
 import { cn } from "@/lib/utils"
 import type { useHome } from "@/pages/Home/useHome"
 
@@ -45,6 +46,20 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
         </div>
 
         <div className="ml-auto flex items-center gap-2">
+          {getAdminToken() ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                clearAdminToken()
+                window.location.reload()
+              }}
+            >
+              <Lock className="mr-1.5 h-3.5 w-3.5" />
+              锁定
+            </Button>
+          ) : null}
           <Button type="button" variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
             <Plug className="mr-1.5 h-3.5 w-3.5" />
             接入示例
@@ -84,29 +99,31 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
         </div>
       </div>
 
-      <div className="mt-2 grid gap-1.5 md:grid-cols-2">
-        <div className="flex min-w-0 items-center gap-2 rounded-sm border border-dashed border-primary/40 bg-primary/5 px-2.5 py-1.5">
-          <Laptop className="h-3.5 w-3.5 shrink-0 text-primary" />
-          <span className="shrink-0 font-mono text-xs uppercase tracking-widest text-muted-foreground">
-            本地直连
-          </span>
-          <span className="truncate font-mono text-xs text-foreground">{p.gatewayLocalBase}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
-            onClick={() => void p.copyText(p.gatewayLocalBase, "本地地址")}
-            aria-label="复制本地地址"
-          >
-            <Copy className="h-3.5 w-3.5" />
-          </Button>
-        </div>
+      <div className={cn("mt-2 grid gap-1.5", p.isLocalDirect && "md:grid-cols-2")}>
+        {p.isLocalDirect ? (
+          <div className="flex min-w-0 items-center gap-2 rounded-sm border border-dashed border-primary/40 bg-primary/5 px-2.5 py-1.5">
+            <Laptop className="h-3.5 w-3.5 shrink-0 text-primary" />
+            <span className="shrink-0 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+              本地直连
+            </span>
+            <span className="truncate font-mono text-xs text-foreground">{p.gatewayLocalBase}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
+              onClick={() => void p.copyText(p.gatewayLocalBase, "本地地址")}
+              aria-label="复制本地地址"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        ) : null}
 
         <div className="flex min-w-0 items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1.5">
           <Radio className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-mono text-xs uppercase tracking-widest text-muted-foreground">
-            预览地址
+            {p.isLocalDirect ? "当前地址" : "网关地址"}
           </span>
           <span className="truncate font-mono text-xs text-foreground">{p.gatewayPreviewBase}</span>
           <Button
@@ -114,8 +131,8 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
             variant="ghost"
             size="icon"
             className="ml-auto h-6 w-6 shrink-0 text-muted-foreground hover:text-primary"
-            onClick={() => void p.copyText(p.gatewayPreviewBase, "预览地址")}
-            aria-label="复制预览地址"
+            onClick={() => void p.copyText(p.gatewayPreviewBase, p.isLocalDirect ? "当前地址" : "网关地址")}
+            aria-label="复制网关地址"
           >
             <Copy className="h-3.5 w-3.5" />
           </Button>
@@ -124,7 +141,9 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
 
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
         <p className="font-mono text-xs text-muted-foreground">
-          本地 agent 用 127.0.0.1 这条；对外部署走预览地址
+          {p.isLocalDirect
+            ? "本地 agent 用 127.0.0.1 这条；对外部署走当前地址"
+            : "把网关地址和密钥填进 agent 的 OpenAI 配置即可"}
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1">
           <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">KEY</span>
@@ -146,7 +165,7 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
       <ConnectDrawer
         open={connectOpen}
         onOpenChange={setConnectOpen}
-        baseUrl={p.gatewayLocalBase}
+        baseUrl={p.isLocalDirect ? p.gatewayLocalBase : p.gatewayPreviewBase}
         apiKey={p.settings.gateway_key}
         modelAlias={p.activeChain?.alias || "auto"}
         onCopy={(text, label) => void p.copyText(text, label)}

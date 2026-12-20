@@ -12,10 +12,11 @@
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/wensa999/openai-gateway-console)
 
 1. 点上面的按钮，授权 GitHub；Cloudflare 会把仓库复制一份到你的账号。
-2. 直接点 **Deploy**。D1 数据库会自动创建并绑定，不需要填任何环境变量，也不需要手动建表。
-3. 部署完成后打开分配的域名，进入「网关设置」生成访问密钥，再添加上游地址和密钥即可使用。
+2. 直接点 **Deploy**。D1 数据库会自动创建并绑定，不需要手动建表。
+3. 部署页面如果提示填写 `ADMIN_TOKEN`，填一个只有你知道的管理口令；没提示也可以部署后在 Worker 的变量与密钥里补上。
+4. 部署完成后打开分配的域名：配置了管理口令会先要求输入，进入后在「网关设置」生成访问密钥、添加上游即可。
 
-默认不创建 R2，测试台的附件上传会提示未配置；需要上传图片/文件时，在根目录 `wrangler.toml` 里取消 R2 三行注释并重新部署即可。管理接口默认没有登录保护，公网使用请按下方「数据安全」加一层 Cloudflare Access。
+默认不创建 R2，测试台的附件上传会提示未配置；需要上传图片/文件时，在根目录 `wrangler.toml` 里取消 R2 三行注释并重新部署即可。没有配置管理口令时管理接口不设防，公网使用请务必补上口令，或再加一层 Cloudflare Access。
 
 ## 特性
 
@@ -63,7 +64,10 @@ npx wrangler d1 create openai-gateway
 # 4. 可选：创建 R2 存储桶（用于测试台附件上传）
 npx wrangler r2 bucket create openai-gateway-uploads
 
-# 5. 部署（首次请求会自动建表，不需要手动初始化）
+# 5. 可选：设置管理台口令（不设置则管理台不设防）
+npx wrangler secret put ADMIN_TOKEN
+
+# 6. 部署（首次请求会自动建表，不需要手动初始化）
 npm run deploy
 ```
 
@@ -75,7 +79,7 @@ npm run deploy
 - 网关 Base URL：`https://<你的域名>/v1`（也兼容 `/__pb/api/gw/v1`）
 - 模型名：`auto`，或你给链路设置的别名
 
-> 数据安全：管理接口默认没有登录保护（与原 PocketBase 版一致）。**公网部署强烈建议用 Cloudflare Access 保护整个域名**，或至少只把 `/v1/*` 暴露给调用方。上游密钥保存在 D1 中，别把数据库导出文件传到公开仓库。
+> 数据安全：管理接口由 `ADMIN_TOKEN` 保护，**没配置时默认不设防**。一键部署时建议在部署页填好这个口令；已经部署的可以在 Cloudflare 控制台的 Worker 变量与密钥里补上，再重新部署。公网使用还可以再加一层 Cloudflare Access。上游密钥保存在 D1 中，别把数据库导出文件传到公开仓库。
 
 详细说明与常见问题见 [`worker/README.md`](worker/README.md)。
 
