@@ -497,6 +497,23 @@ export async function collectionCreate(name: string, request: Request, env: Env)
     } catch {
       body = {}
     }
+    if (name === "gw_chain_nodes") {
+      const chainId = String(body.chain_id || "")
+      const origin = String(body.origin || "")
+      const model = String(body.model || "").trim()
+      if (chainId && origin && model) {
+        const dup = await first(
+          env.DB,
+          "SELECT id FROM chain_nodes WHERE chain_id = ? AND origin = ? AND model = ? LIMIT 1",
+          chainId,
+          origin,
+          model,
+        )
+        if (dup) {
+          return fail(409, "这个模型已经在这条链路的该上游里了，不用重复添加", { error: "duplicate_node" })
+        }
+      }
+    }
     const fields = FIELD_WHITELIST[name] || []
     const cols: string[] = []
     const args: unknown[] = []

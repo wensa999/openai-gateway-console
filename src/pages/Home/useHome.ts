@@ -971,6 +971,10 @@ export function useHome() {
   const addNode = useCallback(
     async (payload: { originId: string; model: string }) => {
       if (!activeChainId) return
+      if (nodes.some((row) => row.originId === payload.originId && row.model === payload.model)) {
+        flash("error", "这个模型已经在这条链路的该上游里了，不用重复添加")
+        return
+      }
       try {
         await request("/api/gw_chain_nodes", {
           method: "POST",
@@ -995,7 +999,7 @@ export function useHome() {
         flash("error", err instanceof Error ? err.message : "添加节点失败")
       }
     },
-    [activeChainId, flash, nodes.length, refreshState],
+    [activeChainId, flash, nodes, refreshState],
   )
 
   const addNodesFromModels = useCallback(
@@ -1004,7 +1008,8 @@ export function useHome() {
       const existing = new Set(
         nodes.filter((row) => row.originId === originId).map((row) => row.model),
       )
-      const fresh = modelList.filter((model) => !existing.has(model))
+      // 上游返回的模型列表本身可能带重复项，先去重再排除链路里已有的模型
+      const fresh = [...new Set(modelList)].filter((model) => !existing.has(model))
       if (!fresh.length) {
         flash("error", "这些模型已经在当前链路里了")
         return

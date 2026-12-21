@@ -198,7 +198,10 @@ export function ChainPanel({ p }: ChainPanelProps) {
                       {index + 1}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-mono text-sm font-semibold text-foreground">
+                      <p
+                        className="truncate font-mono text-sm font-semibold text-foreground"
+                        title={`${node.model}\n所属上游：${node.originName}`}
+                      >
                         {node.model}
                         <span className="ml-1 font-sans text-xs font-normal text-muted-foreground">
                           › {node.originName}

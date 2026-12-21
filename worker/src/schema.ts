@@ -93,6 +93,70 @@ const COLUMN_PATCHES = [
   "ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15",
 ]
 
+/**
+ * 老数据去重：同一条链路里「上游 + 模型」重复的节点合并成一条。
+ * 保留使用次数最多的那条，计数累加、封禁/冷却取最晚时间，其余删除。
+ * 之前重复添加过同一模型时，实时状态里会出现两条一模一样的记录，这里一次性收敛。
+ */
+async function dedupeChainNodes(env: Env): Promise<void> {
+  const res = await env.DB.prepare("SELECT * FROM chain_nodes ORDER BY position, rowid").all<Record<string, unknown>>()
+  const rows = (res.results || []) as Record<string, unknown>[]
+  if (rows.length < 2) return
+  const groups = new Map<string, Record<string, unknown>[]>()
+  for (const row of rows) {
+    const key = `${String(row.chain_id || "")}\u0000${String(row.origin || "")}\u0000${String(row.model || "")}`
+    const list = groups.get(key)
+    if (list) list.push(row)
+    else groups.set(key, [row])
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue
+    const traffic = (row: Record<string, unknown>) =>
+      Number(row.ok_count || 0) + Number(row.fail_total || 0)
+    list.sort((a, b) => traffic(b) - traffic(a) || Number(a.position || 0) - Number(b.position || 0))
+    const keeper = list[0]
+    let okCount = 0
+    let failTotal = 0
+    let banCount = 0
+    let enabled = 0
+    let vision = 0
+    let bannedUntil = ""
+    let cooldownUntil = ""
+    for (const row of list) {
+      okCount += Number(row.ok_count || 0)
+      failTotal += Number(row.fail_total || 0)
+      banCount = Math.max(banCount, Number(row.ban_count || 0))
+      if (Number(row.enabled || 0)) enabled = 1
+      if (Number(row.vision || 0)) vision = 1
+      const banned = String(row.banned_until || "")
+      const cooling = String(row.cooldown_until || "")
+      if (banned > bannedUntil) bannedUntil = banned
+      if (cooling > cooldownUntil) cooldownUntil = cooling
+    }
+    await env.DB.prepare(
+      `UPDATE chain_nodes
+          SET ok_count = ?, fail_total = ?, fail_count = ?, ban_count = ?,
+              enabled = ?, vision = ?, banned_until = ?, cooldown_until = ?
+        WHERE id = ?`,
+    )
+      .bind(
+        okCount,
+        failTotal,
+        Number(keeper.fail_count || 0),
+        banCount,
+        enabled,
+        vision,
+        bannedUntil,
+        cooldownUntil,
+        keeper.id,
+      )
+      .run()
+    for (const row of list.slice(1)) {
+      await env.DB.prepare("DELETE FROM chain_nodes WHERE id = ?").bind(row.id).run()
+    }
+  }
+}
+
 export function ensureSchema(env: Env): Promise<void> {
   if (!schemaReady) {
     schemaReady = env.DB.batch(SCHEMA_STATEMENTS.map((sql) => env.DB.prepare(sql)))
@@ -103,6 +167,11 @@ export function ensureSchema(env: Env): Promise<void> {
           } catch {
             /* 列已存在 */
           }
+        }
+        try {
+          await dedupeChainNodes(env)
+        } catch {
+          /* 去重失败不影响建表，读取时会再次合并 */
         }
       })
       .catch((err) => {

@@ -188,11 +188,64 @@ export async function findChainByNameOrAlias(env: Env, name: string): Promise<Ch
   return row ? mapChain(row) : null
 }
 
+function nodeKeyOf(node: NodeRow): string {
+  return `${node.chain_id}\u0000${node.origin}\u0000${node.model}`
+}
+
+function laterTime(a: string, b: string): string {
+  return b > a ? b : a
+}
+
+/**
+ * 同一条链路里「上游 + 模型」只应该有一个节点。
+ * 历史数据可能因为重复添加出现多条完全相同的节点，这里合并成一条再交给页面和网关，
+ * 计数累加、封禁/冷却取最晚时间，避免同一模型在实时状态里重复出现、也被重复尝试。
+ */
+export function dedupeNodes(nodes: NodeRow[]): NodeRow[] {
+  const groups = new Map<string, NodeRow[]>()
+  for (const node of nodes) {
+    const key = nodeKeyOf(node)
+    const list = groups.get(key)
+    if (list) list.push(node)
+    else groups.set(key, [node])
+  }
+  const merged = new Map<string, NodeRow>()
+  for (const [key, list] of groups) {
+    if (list.length < 2) continue
+    const keeper = list.reduce((best, row) => {
+      const bestTraffic = best.ok_count + best.fail_total
+      const rowTraffic = row.ok_count + row.fail_total
+      if (rowTraffic !== bestTraffic) return rowTraffic > bestTraffic ? row : best
+      return row.position < best.position ? row : best
+    })
+    merged.set(key, {
+      ...keeper,
+      enabled: list.some((row) => row.enabled),
+      vision: list.some((row) => row.vision),
+      ok_count: list.reduce((sum, row) => sum + row.ok_count, 0),
+      fail_total: list.reduce((sum, row) => sum + row.fail_total, 0),
+      ban_count: Math.max(...list.map((row) => row.ban_count)),
+      banned_until: list.reduce((until, row) => laterTime(until, row.banned_until), ""),
+      cooldown_until: list.reduce((until, row) => laterTime(until, row.cooldown_until), ""),
+    })
+  }
+  if (!merged.size) return nodes
+  const seen = new Set<string>()
+  const out: NodeRow[] = []
+  for (const node of nodes) {
+    const key = nodeKeyOf(node)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(merged.get(key) || node)
+  }
+  return out
+}
+
 export async function listNodes(env: Env, chainId?: string): Promise<NodeRow[]> {
   const rows = chainId
     ? await all(env.DB, "SELECT * FROM chain_nodes WHERE chain_id = ? ORDER BY position, rowid", chainId)
     : await all(env.DB, "SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid")
-  return rows.map(mapNode)
+  return dedupeNodes(rows.map(mapNode))
 }
 
 export async function getNode(env: Env, id: string): Promise<NodeRow | null> {

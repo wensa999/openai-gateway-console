@@ -127,7 +127,12 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate font-mono text-sm font-semibold text-foreground">{node.model}</p>
+                    <p
+                      className="truncate font-mono text-sm font-semibold text-foreground"
+                      title={`${node.model}\n所属上游：${node.originName}`}
+                    >
+                      {node.model}
+                    </p>
                     <p className="truncate font-mono text-xs text-muted-foreground">{node.originName}</p>
                   </div>
                   <span
