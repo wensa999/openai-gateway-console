@@ -1,0 +1,106 @@
+// 本地回归用的假上游：模拟 Azure App Gateway 的 HTML 403、5xx、超时、429 和正常的 JSON / SSE
+// 用法：node server/mock-upstream.mjs [port]
+import http from "node:http"
+
+const port = Number(process.argv[2] || 8798)
+const hits = {}
+
+const AZURE_403 = `<!doctype html>
+<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>Microsoft-Azure-Application-Gateway/v2</center>
+</body>
+</html>`
+
+function jsonOf(content, model = "mock-model") {
+  return JSON.stringify({
+    id: "chatcmpl-mock",
+    object: "chat.completion",
+    created: 1700000000,
+    model,
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 3, completion_tokens: 3, total_tokens: 6 },
+  })
+}
+
+const server = http.createServer((req, res) => {
+  const path = (req.url || "").split("?")[0]
+  let body = ""
+  req.on("data", (c) => (body += c))
+  req.on("end", () => {
+    const name = path.split("/")[1] || "root"
+    hits[name] = (hits[name] || 0) + 1
+    let wantStream = false
+    try {
+      wantStream = JSON.parse(body).stream === true
+    } catch {
+      /* ignore */
+    }
+
+    if (path === "/") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify(hits))
+      return
+    }
+
+    if (name === "edge403") {
+      res.writeHead(403, { "content-type": "text/html" })
+      res.end(AZURE_403)
+      return
+    }
+    if (name === "badkey403") {
+      res.writeHead(403, { "content-type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "invalid api key", type: "invalid_request_error" } }))
+      return
+    }
+    if (name === "req400") {
+      res.writeHead(400, { "content-type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "invalid parameter: messages", type: "invalid_request_error" } }))
+      return
+    }
+    if (name === "err500") {
+      res.writeHead(500, { "content-type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "internal error", type: "server_error" } }))
+      return
+    }
+    if (name === "limit429") {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "1" })
+      res.end(JSON.stringify({ error: { message: "rate limit exceeded", type: "rate_limit_error" } }))
+      return
+    }
+    if (name === "slow") {
+      // 拖到网关超时之后再回，用来触发节点超时
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(jsonOf("too late", "slow-model"))
+      }, 8000)
+      return
+    }
+    if (name === "flaky") {
+      // 第一次 503，第二次成功（验证同节点重试）
+      if (hits[name] % 2 === 1) {
+        res.writeHead(503, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: { message: "temporarily unavailable", type: "server_error" } }))
+        return
+      }
+    }
+
+    const okModel = "mock-ok"
+    if (wantStream) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "hello " }, index: 0 }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "stream" }, index: 0 }] })}\n\n`)
+      res.write("data: [DONE]\n\n")
+      res.end()
+      return
+    }
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(jsonOf("ok from " + name, okModel))
+  })
+})
+
+server.listen(port, "127.0.0.1", () => {
+  console.log("mock upstream on http://127.0.0.1:" + port)
+})

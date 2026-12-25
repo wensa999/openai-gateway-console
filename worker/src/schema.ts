@@ -42,7 +42,10 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     fail_total INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
     banned_until TEXT NOT NULL DEFAULT '',
-    cooldown_until TEXT NOT NULL DEFAULT ''
+    cooldown_until TEXT NOT NULL DEFAULT '',
+    weight INTEGER NOT NULL DEFAULT 1,
+    req_count INTEGER NOT NULL DEFAULT 0,
+    last_used TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS settings (
     id TEXT PRIMARY KEY,
@@ -58,7 +61,11 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     failover_enabled INTEGER NOT NULL DEFAULT 1,
     key_rotation INTEGER NOT NULL DEFAULT 1,
     stream_enabled INTEGER NOT NULL DEFAULT 1,
-    gateway_key TEXT NOT NULL DEFAULT ''
+    gateway_key TEXT NOT NULL DEFAULT '',
+    routing_mode TEXT NOT NULL DEFAULT 'health_rr',
+    request_budget_sec INTEGER NOT NULL DEFAULT 100,
+    retry_same_node INTEGER NOT NULL DEFAULT 1,
+    stream_idle_sec INTEGER NOT NULL DEFAULT 90
   )`,
   `CREATE TABLE IF NOT EXISTS logs (
     id TEXT PRIMARY KEY,
@@ -75,6 +82,10 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     created TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE INDEX IF NOT EXISTS idx_keys_origin ON keys (origin)`,
+  `CREATE TABLE IF NOT EXISTS counters (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL DEFAULT 0
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_nodes_chain ON chain_nodes (chain_id)`,
   `CREATE INDEX IF NOT EXISTS idx_logs_created ON logs (created)`,
   `CREATE INDEX IF NOT EXISTS idx_logs_chain ON logs (chain_id)`,
@@ -91,6 +102,13 @@ let schemaReady: Promise<void> | null = null
 const COLUMN_PATCHES = [
   "ALTER TABLE chain_nodes ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15",
+  "ALTER TABLE chain_nodes ADD COLUMN weight INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE chain_nodes ADD COLUMN req_count INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE chain_nodes ADD COLUMN last_used TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE settings ADD COLUMN routing_mode TEXT NOT NULL DEFAULT 'health_rr'",
+  "ALTER TABLE settings ADD COLUMN request_budget_sec INTEGER NOT NULL DEFAULT 100",
+  "ALTER TABLE settings ADD COLUMN retry_same_node INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE settings ADD COLUMN stream_idle_sec INTEGER NOT NULL DEFAULT 90",
 ]
 
 /**

@@ -41,3 +41,6 @@ worker/.wrangler/
 worker/.dev.vars
 worker/node_modules/
 
+
+# 本地线上部署配置（含账号 / D1 id，不提交）
+wrangler.prod.toml

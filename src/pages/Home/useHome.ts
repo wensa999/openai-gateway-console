@@ -93,6 +93,10 @@ export type Settings = {
   failover_enabled: boolean
   key_rotation: boolean
   stream_enabled: boolean
+  routing_mode?: string
+  request_budget_sec?: number
+  retry_same_node?: boolean
+  stream_idle_sec?: number
 }
 
 export type LogRow = {
@@ -289,6 +293,10 @@ const DEFAULT_SETTINGS: Settings = {
   failover_enabled: true,
   key_rotation: true,
   stream_enabled: true,
+  routing_mode: "health_rr",
+  request_budget_sec: 100,
+  retry_same_node: true,
+  stream_idle_sec: 90,
 }
 
 function timeMsOf(value: string) {
@@ -347,6 +355,10 @@ function normalizeSettings(row: Partial<Settings> | null | undefined): Settings 
     failover_enabled: base.failover_enabled !== false,
     key_rotation: base.key_rotation !== false,
     stream_enabled: base.stream_enabled !== false,
+    routing_mode: typeof base.routing_mode === "string" ? base.routing_mode : DEFAULT_SETTINGS.routing_mode,
+    request_budget_sec: Number(base.request_budget_sec) || DEFAULT_SETTINGS.request_budget_sec,
+    retry_same_node: base.retry_same_node !== false,
+    stream_idle_sec: Number(base.stream_idle_sec) || DEFAULT_SETTINGS.stream_idle_sec,
   }
   return normalized
 }

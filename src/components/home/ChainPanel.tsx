@@ -78,6 +78,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
   const [probeOpenId, setProbeOpenId] = useState("")
   const [timeoutDraft, setTimeoutDraft] = useState(String(p.settings.node_timeout_sec))
   const [attemptsDraft, setAttemptsDraft] = useState(String(p.settings.max_attempts))
+  const [budgetDraft, setBudgetDraft] = useState(String(p.settings.request_budget_sec ?? 100))
   const orderedNodes = [...p.nodes].sort((a, b) => a.position - b.position)
 
   return (
@@ -456,6 +457,51 @@ export function ChainPanel({ p }: ChainPanelProps) {
                   checked={p.settings.failover_enabled}
                   label="启用故障转移"
                   onToggle={() => void p.saveSettings({ failover_enabled: !p.settings.failover_enabled })}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-routing">
+                    路由模式
+                  </label>
+                  <select
+                    id="chain-routing"
+                    className="h-8 w-full rounded-sm border border-border bg-card px-2 font-mono text-xs"
+                    value={p.settings.routing_mode || "health_rr"}
+                    onChange={(event) => void p.saveSettings({ routing_mode: event.target.value })}
+                  >
+                    <option value="health_rr">健康优先 + 轮询</option>
+                    <option value="round_robin">纯轮询</option>
+                    <option value="weighted">加权轮询</option>
+                    <option value="fallback">按顺序（旧行为）</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-budget">
+                    请求总预算（秒）
+                  </label>
+                  <Input
+                    id="chain-budget"
+                    type="number"
+                    min={5}
+                    max={600}
+                    className="h-8 font-mono text-xs"
+                    value={budgetDraft}
+                    onChange={(event) => setBudgetDraft(event.target.value)}
+                    onBlur={() =>
+                      void p.saveSettings({ request_budget_sec: Math.max(5, Number(budgetDraft) || 100) })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground">同一节点遇网络/5xx 先重试一次</span>
+                <Toggle
+                  checked={p.settings.retry_same_node !== false}
+                  label="同节点重试"
+                  onToggle={() => void p.saveSettings({ retry_same_node: p.settings.retry_same_node === false })}
                 />
               </div>
 

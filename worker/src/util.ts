@@ -50,7 +50,51 @@ export function normalizeBase(url: unknown): string {
   return String(url || "").trim().replace(/\/+$/, "")
 }
 
-export function errMsgOf(raw: string): string {
+// 上游边缘网关（WAF / Azure Application Gateway / Nginx / Cloudflare）的 HTML 错误页识别
+// 这类响应不是模型服务给的 JSON，不能把整页 HTML 原样抛给调用方。
+export function looksLikeHtml(raw: string, contentType = ""): boolean {
+  if (contentType && contentType.toLowerCase().indexOf("text/html") >= 0) return true
+  const head = String(raw || "").trimStart().slice(0, 200).toLowerCase()
+  if (!head) return false
+  return (
+    head.startsWith("<!doctype") ||
+    head.startsWith("<html") ||
+    head.startsWith("<head") ||
+    head.startsWith("<body") ||
+    (head.startsWith("<") && (head.indexOf("<html") >= 0 || head.indexOf("<title") >= 0 || head.indexOf("<center") >= 0))
+  )
+}
+
+/** 从 HTML 错误页里抽出一句人话，比如「403 Forbidden | Microsoft-Azure-Application-Gateway/v2」 */
+export function htmlErrorSummary(raw: string): string {
+  const text = String(raw || "")
+  const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  const h1Match = text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)
+  const clean = (value: string) => value.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+  // 「403 Forbidden」可能同时出现在 title、h1 和页脚里：只保留一条，去掉重复的部分
+  let summary = clean(titleMatch ? titleMatch[1] : "") || clean(h1Match ? h1Match[1] : "")
+  if (!summary) summary = clean(text).slice(0, 120)
+  const tail = clean(text.slice(-400))
+  const extra: string[] = []
+  if (tail) {
+    // 去掉已经放进 summary 的文字，剩下的（如服务名）作为补充信息
+    let rest = tail
+    if (summary) {
+      const idx = rest.toLowerCase().indexOf(summary.toLowerCase())
+      if (idx >= 0) rest = (rest.slice(0, idx) + " " + rest.slice(idx + summary.length)).replace(/\s+/g, " ").trim()
+    }
+    if (rest) extra.push(rest.length > 80 ? rest.slice(-80) : rest)
+  }
+  if (h1Match) {
+    const h1 = clean(h1Match[1])
+    if (h1 && summary.toLowerCase().indexOf(h1.toLowerCase()) < 0) extra.push(h1)
+  }
+  const out = [summary, ...extra].filter(Boolean).join(" | ")
+  return clip(out || "HTML 错误页", 160)
+}
+
+export function errMsgOf(raw: string, contentType = ""): string {
+  if (looksLikeHtml(raw, contentType)) return htmlErrorSummary(raw)
   try {
     const obj = JSON.parse(raw)
     if (obj && typeof obj === "object") {
@@ -61,7 +105,9 @@ export function errMsgOf(raw: string): string {
   } catch {
     /* 非 JSON 原样截取 */
   }
-  return clip(raw, 160)
+  // 压缩空白，避免把一大段堆栈/换行塞进错误消息
+  const flat = String(raw || "").replace(/\s+/g, " ").trim()
+  return clip(flat, 160)
 }
 
 export function hasImage(value: unknown, depth = 0): boolean {

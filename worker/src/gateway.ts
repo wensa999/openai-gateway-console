@@ -11,6 +11,7 @@ import {
   listKeys,
   listNodes,
   listOrigins,
+  nextCounter,
   run,
 } from "./store"
 import type { ChainRow, Env, KeyRow, NodeRow, OriginRow, Settings } from "./types"
@@ -20,8 +21,10 @@ import {
   errMsgOf,
   fail,
   hasImage,
+  htmlErrorSummary,
   inlineMedia,
   json,
+  looksLikeHtml,
   maskKey,
   mimeOfExt,
   newId,
@@ -58,6 +61,10 @@ interface Target {
   chain: ChainRow | null
   nodes: NodeRow[]
   startIndex: number
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function fingerprint(): string {
@@ -138,15 +145,25 @@ interface OrderedKeys {
   start: number
 }
 
+// 同一上游的多把密钥：少失败、少使用的排前面（magpie 的 least_used 思路），
+// 再叠加一个跨请求的轮询指针，避免总是压在同一个 key 上。
 async function orderedEnabledKeys(env: Env, originId: string, rotation: boolean): Promise<OrderedKeys> {
   const allKeys = await keysOfOrigin(env, originId, false)
   const enabled = allKeys.filter((k) => k.enabled)
   if (!enabled.length) return { list: [], start: 0 }
   if (!rotation) return { list: enabled, start: 0 }
-  const usedTotal = allKeys.reduce((sum, k) => sum + (k.req_count || 0), 0)
-  const start = usedTotal % enabled.length
+  const sorted = enabled
+    .slice()
+    .sort((a, b) => (a.fail_count || 0) - (b.fail_count || 0) || (a.req_count || 0) - (b.req_count || 0))
+  let tick = 0
+  try {
+    tick = await nextCounter(env, "rrkey:" + originId)
+  } catch {
+    tick = 0
+  }
+  const start = sorted.length > 1 ? (tick - 1 + sorted.length) % sorted.length : 0
   const ordered: KeyRow[] = []
-  for (let i = 0; i < enabled.length; i++) ordered.push(enabled[(start + i) % enabled.length])
+  for (let i = 0; i < sorted.length; i++) ordered.push(sorted[(start + i) % sorted.length])
   return { list: ordered, start }
 }
 
@@ -174,13 +191,15 @@ async function nodeSuccess(env: Env, node: NodeRow, resetOnOk: boolean): Promise
   if (resetOnOk) {
     await run(
       env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '', cooldown_until = '', fail_count = 0, ban_count = 0 WHERE id = ?",
+      "UPDATE chain_nodes SET ok_count = ok_count + 1, req_count = req_count + 1, last_used = ?, last_error = '', banned_until = '', cooldown_until = '', fail_count = 0, ban_count = 0 WHERE id = ?",
+      nowIso(),
       node.id,
     )
   } else {
     await run(
       env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, last_error = '', banned_until = '', cooldown_until = '' WHERE id = ?",
+      "UPDATE chain_nodes SET ok_count = ok_count + 1, req_count = req_count + 1, last_used = ?, last_error = '', banned_until = '', cooldown_until = '' WHERE id = ?",
+      nowIso(),
       node.id,
     )
   }
@@ -198,8 +217,9 @@ async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Se
     const until = new Date(nowMs() + duration * 1000).toISOString()
     await run(
       env.DB,
-      "UPDATE chain_nodes SET fail_count = 0, fail_total = ?, last_error = ?, ban_count = ?, banned_until = ?, cooldown_until = '' WHERE id = ?",
+      "UPDATE chain_nodes SET fail_count = 0, fail_total = ?, req_count = req_count + 1, last_used = ?, last_error = ?, ban_count = ?, banned_until = ?, cooldown_until = '' WHERE id = ?",
       failTotal,
+      nowIso(),
       lastError,
       banCount,
       until,
@@ -212,9 +232,10 @@ async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Se
     if (cooldownSec > 0) cooldownUntil = new Date(nowMs() + cooldownSec * 1000).toISOString()
     await run(
       env.DB,
-      "UPDATE chain_nodes SET fail_count = ?, fail_total = ?, last_error = ?, cooldown_until = ? WHERE id = ?",
+      "UPDATE chain_nodes SET fail_count = ?, fail_total = ?, req_count = req_count + 1, last_used = ?, last_error = ?, cooldown_until = ? WHERE id = ?",
       failCount,
       failTotal,
+      nowIso(),
       lastError,
       cooldownUntil,
       node.id,
@@ -223,21 +244,201 @@ async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Se
 }
 
 /**
- * 节点尝试顺序：正常节点按原顺序先试，冷却中的节点挪到末尾（按冷却结束时间从早到晚）。
- * 这样冷却节点平时不参与调度，只有在其它节点都不可用时才作为兜底被尝试。
+ * 节点健康分：冷却中的节点排到最后（按冷却结束时间从早到晚），
+ * 其余按连续失败次数、上次是否报错、权重微调。
  */
-function orderNodesForAttempt(nodes: NodeRow[], startIndex: number): NodeRow[] {
-  const now = nowMs()
-  const preferred: NodeRow[] = []
-  const cooling: Array<{ node: NodeRow; until: number }> = []
-  for (let i = startIndex; i < nodes.length; i++) {
-    const node = nodes[i]
-    const until = parseMs(node.cooldown_until)
-    if (until > now) cooling.push({ node, until })
-    else preferred.push(node)
+function nodeHealthScore(node: NodeRow, now: number): number {
+  let score = 0
+  const cooling = parseMs(node.cooldown_until)
+  if (cooling > now) score += 1000 + Math.min(500, Math.round((cooling - now) / 1000))
+  score += Math.max(0, node.fail_count || 0) * 10
+  if (node.last_error) score += 1
+  const weight = Math.max(1, node.weight || 1)
+  if (weight > 1) score -= Math.min(5, weight - 1)
+  return score
+}
+
+/** 加权轮询：按 weight 在 [1, total] 上取一个槽位，权重高的被选中的次数多 */
+function weightedOrder(nodes: NodeRow[], tick: number): NodeRow[] {
+  const weights = nodes.map((n) => Math.max(1, n.weight || 1))
+  const total = weights.reduce((sum, w) => sum + w, 0)
+  if (total <= 0) return nodes.slice()
+  const pick = (((tick - 1) % total) + total) % total
+  let acc = 0
+  let chosen = 0
+  for (let i = 0; i < nodes.length; i++) {
+    acc += weights[i]
+    if (pick < acc) {
+      chosen = i
+      break
+    }
   }
-  cooling.sort((a, b) => a.until - b.until)
-  return preferred.concat(cooling.map((item) => item.node))
+  const now = nowMs()
+  const rest = nodes.filter((_, i) => i !== chosen).sort((a, b) => nodeHealthScore(a, now) - nodeHealthScore(b, now))
+  return [nodes[chosen], ...rest]
+}
+
+/**
+ * 节点尝试顺序（参考 magpie 的路由组轮询）：
+ *   health_rr  健康优先 + 轮询（默认）：先按跨请求计数器轮转起点，再按健康分稳定排序，
+ *              同健康度的节点会被轮流选中，坏的节点因为冷却/失败分自然靠后；
+ *   round_robin 纯轮询：只把冷却中的挪到后面；
+ *   weighted   加权轮询：按节点 weight 分配被选中的比例，其余按健康分排；
+ *   fallback   旧行为：严格按链路顺序，冷却中的排到最后兜底。
+ */
+async function orderNodesForAttempt(
+  env: Env,
+  nodes: NodeRow[],
+  startIndex: number,
+  settings: Settings,
+  chainKey: string,
+): Promise<NodeRow[]> {
+  if (nodes.length <= 1) return nodes.slice()
+  const now = nowMs()
+  const mode = settings.routing_mode || "health_rr"
+  const base = startIndex > 0 ? nodes.slice(startIndex).concat(nodes.slice(0, startIndex)) : nodes.slice()
+
+  if (mode === "fallback") {
+    const preferred: NodeRow[] = []
+    const cooling: Array<{ node: NodeRow; until: number }> = []
+    for (const node of base) {
+      const until = parseMs(node.cooldown_until)
+      if (until > now) cooling.push({ node, until })
+      else preferred.push(node)
+    }
+    cooling.sort((a, b) => a.until - b.until)
+    return preferred.concat(cooling.map((item) => item.node))
+  }
+
+  let tick = 0
+  try {
+    tick = await nextCounter(env, "rr:" + (chainKey || "auto"))
+  } catch {
+    tick = 0
+  }
+
+  if (mode === "weighted") return weightedOrder(base, tick)
+
+  // 轮询起点：每次请求把起点往后挪一格
+  const offset = ((tick - 1) % base.length + base.length) % base.length
+  const rotated = base.slice(offset).concat(base.slice(0, offset))
+
+  if (mode === "round_robin") {
+    const healthy: NodeRow[] = []
+    const cooling: NodeRow[] = []
+    for (const node of rotated) (parseMs(node.cooldown_until) > now ? cooling : healthy).push(node)
+    cooling.sort((a, b) => parseMs(a.cooldown_until) - parseMs(b.cooldown_until))
+    return healthy.concat(cooling)
+  }
+
+  // health_rr：按健康分稳定排序（同分保持轮转后的顺序）
+  return rotated
+    .map((node, i) => ({ node, i, score: nodeHealthScore(node, now) }))
+    .sort((a, b) => a.score - b.score || a.i - b.i)
+    .map((item) => item.node)
+}
+
+type FailureKind = "none" | "key" | "edge" | "fault" | "client"
+
+function isJsonErrorBody(raw: string): boolean {
+  try {
+    const obj = JSON.parse(raw)
+    return !!(obj && typeof obj === "object" && (obj.error || obj.message))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 失败归类：
+ *   none   成功
+ *   key    401 / JSON 形式的 403 → 只记密钥失败，不罚节点
+ *   edge   403 但响应是 HTML（Azure Application Gateway / WAF / Nginx 错误页）或非 JSON
+ *          → 这是上游入口层拦截，算上游故障：节点冷却/封禁，换下一个节点，绝不把 HTML 抛给调用方
+ *   fault  网络错误、超时、5xx、408、429 → 上游故障，可罚节点
+ *   client 400/404/422 等请求本身被拒 → 不罚节点不罚密钥，但换下一个节点试
+ */
+function classifyFailure(status: number, netErr: string, respText: string, contentType: string): FailureKind {
+  if (netErr) return "fault"
+  if (status >= 200 && status < 300) return "none"
+  const html = looksLikeHtml(respText, contentType)
+  if (status === 401) return "key"
+  if (status === 403) return html || !isJsonErrorBody(respText) ? "edge" : "key"
+  if (status === 408 || status === 429) return "fault"
+  if (status >= 500) return "fault"
+  if (status >= 400) return "client"
+  return "fault"
+}
+
+/** 把一次失败变成一句人话（截断、去 HTML、去换行） */
+function describeFailure(
+  status: number,
+  netErr: string,
+  respText: string,
+  contentType: string,
+  timedOut: boolean,
+): string {
+  if (netErr) {
+    if (timedOut) return "请求超时（" + clip(netErr, 60) + "）"
+    return "网络错误：" + clip(netErr, 120)
+  }
+  if (looksLikeHtml(respText, contentType)) {
+    return "上游边缘网关拒绝 HTTP " + status + "（" + htmlErrorSummary(respText) + "）"
+  }
+  return "HTTP " + status + " " + clip(errMsgOf(respText, contentType), 140)
+}
+
+/** 流式转发时加空闲看门狗：多久没收到新分片就中断，避免半死的长连接一直挂着 */
+function relayStreamWithIdle(
+  body: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  idleMs: number,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  return new ReadableStream<Uint8Array>({
+    async pull(ctrl) {
+      clear()
+      timer = setTimeout(() => {
+        try {
+          controller.abort()
+        } catch {
+          /* 忽略 */
+        }
+      }, idleMs)
+      try {
+        const { done, value } = await reader.read()
+        clear()
+        if (done) {
+          ctrl.close()
+          return
+        }
+        if (value) ctrl.enqueue(value)
+      } catch (err) {
+        clear()
+        try {
+          ctrl.error(err)
+        } catch {
+          /* 流已关闭 */
+        }
+      }
+    },
+    cancel(reason) {
+      clear()
+      try {
+        controller.abort()
+      } catch {
+        /* 忽略 */
+      }
+      return reader.cancel(reason).catch(() => undefined)
+    },
+  })
 }
 
 interface LogDetail {
@@ -327,20 +528,35 @@ export async function handleGateway(
     let upstreamTried = false
 
     const { chain, nodes, startIndex } = await resolveTarget(env, requested, chainParam)
-    const attemptNodes = orderNodesForAttempt(nodes, startIndex)
+    const attemptNodes = await orderNodesForAttempt(env, nodes, startIndex, settings, chain ? chain.id : requested)
+
+    const budgetMs = Math.max(5, Number(settings.request_budget_sec) || 100) * 1000
+    const deadline = startedAt + budgetMs
+    const maxNodes = Math.max(1, Math.min(16, Number(settings.max_attempts) || 8))
+    const idleMs = Math.max(5, Number(settings.stream_idle_sec) || 90) * 1000
+    const retrySameNode = settings.retry_same_node !== false
 
     let attempts = 0
     let nodeAttempts = 0
     let okFlag = false
     let lastErr = ""
-    let lastStatus = 502
+    let lastStatus = 503
     let okKeyInfo: Record<string, unknown> | null = null
+    let okNodeLabel = ""
     const triedNodes: Array<Record<string, unknown>> = []
 
     let successResponse: Response | null = null
+    // 至少有一次是上游故障（网络 / 超时 / 5xx / 429 / 边缘网关拦截）
+    let anyFault = false
+    // 最近一次「请求本身被拒」的 4xx（请求体、模型名等），仅当全程没有任何上游故障时才回给调用方
+    let clientReject: { status: number; message: string } | null = null
+    let sawAttempt = false
+    let sawNon429Failure = false
 
-    for (const node of attemptNodes) {
-      if (nodeAttempts >= settings.max_attempts) break
+    for (let ni = 0; ni < attemptNodes.length; ni++) {
+      const node = attemptNodes[ni]
+      if (nodeAttempts >= maxNodes) break
+      if (nowMs() >= deadline - 500) break
       if (!node.enabled) continue
       if (requestHasImage && !node.vision) {
         skippedNoVision++
@@ -356,7 +572,14 @@ export async function handleGateway(
         continue
       }
       const untilMs = parseMs(node.banned_until)
-      if (untilMs > nowMs()) continue
+      if (untilMs > nowMs()) {
+        // 封禁中的节点平时跳过。但如果前面一个都没试过、它又是最后一个候选，
+        // 且等它解封不超过 2.5 秒，就等一等兜底试一次（总比直接报错强）
+        const waitMs = untilMs - nowMs()
+        const isLast = ni === attemptNodes.length - 1
+        if (!isLast || upstreamTried || waitMs > 2500 || nowMs() + waitMs >= deadline - 500) continue
+        await sleep(waitMs)
+      }
 
       const origin = await getOrigin(env, node.origin)
       if (!origin || !origin.enabled) continue
@@ -389,6 +612,7 @@ export async function handleGateway(
       payload.model = nodeModel
       payload.stream = wantStream
       const outbound = await inlineMedia(payload, env)
+      const outboundBody = JSON.stringify(outbound)
 
       const baseUrl = normalizeBase(origin.base_url)
       const timeoutSec = Math.max(1, origin.timeout_sec || settings.node_timeout_sec)
@@ -398,122 +622,121 @@ export async function handleGateway(
       let keysTriedThisNode = 0
       let nodeLastReason = ""
       let nodeLastStatus = 0
-      let nodeInfrFault = false
+      let nodeFault = false
       let nodeRejected = false
 
       for (let ki = 0; ki < ordered.length; ki++) {
         const keyRec = ordered[ki]
         const poolIndex = ((keyOrder.start + ki) % ordered.length) + 1
         const keyHeaders = headersOf(origin, keyRec.key)
+        // 同一把钥匙在同一节点上最多试 2 次（第二次只针对可重试的故障）
+        const maxTriesForKey = retrySameNode ? 2 : 1
 
-        const t0 = nowMs()
-        let statusCode = 0
-        let netErr = ""
-        let response: Response | null = null
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), timeoutSec * 1000)
-        try {
-          upstreamTried = true
-          response = await fetch(baseUrl + target.endpoint, {
-            method: "POST",
-            headers: keyHeaders,
-            body: JSON.stringify(outbound),
-            signal: controller.signal,
-          })
-          statusCode = response.status
-        } catch (err) {
-          netErr = String((err as Error)?.message || err)
-        }
+        for (let keyTry = 0; keyTry < maxTriesForKey; keyTry++) {
+          const remaining = deadline - nowMs()
+          if (remaining < 1000) break
+          const attemptTimeoutMs = Math.min(timeoutSec * 1000, Math.max(1000, remaining))
 
-        const isAuthFault = statusCode === 401 || statusCode === 403
-        const isClientFault =
-          !netErr && !isAuthFault && statusCode >= 400 && statusCode < 500 && statusCode !== 429 && statusCode !== 408
-        const isSuccess = !netErr && !!response && statusCode >= 200 && statusCode < 300
-        let respText = ""
-        let contentType = ""
-        let isSse = false
-
-        if (isSuccess) {
-          contentType = response!.headers.get("content-type") || ""
-          isSse = wantStream && contentType.indexOf("text/event-stream") >= 0
-          if (!isSse) {
-            // 非流式：读取完整响应体，读取期间仍受超时保护
-            try {
-              respText = await response!.text()
-            } catch (err) {
-              netErr = String((err as Error)?.message || err)
-            }
-          }
-        } else if (response) {
+          const t0 = nowMs()
+          let statusCode = 0
+          let netErr = ""
+          let timedOut = false
+          let respText = ""
+          let contentType = ""
+          let sseBody: ReadableStream<Uint8Array> | null = null
+          let response: Response | null = null
+          const controller = new AbortController()
+          const timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+          }, attemptTimeoutMs)
           try {
-            respText = await response.text()
-          } catch {
-            respText = ""
-          }
-        }
-        clearTimeout(timer)
-        const keyMs = nowMs() - t0
-        attempts++
-        keysTriedThisNode++
-
-        if (isSuccess && !netErr) {
-          await keySuccess(env, keyRec.id)
-          await nodeSuccess(env, node, settings.reset_on_success)
-          okFlag = true
-          nodeOk = true
-          okKeyInfo = {
-            keyId: keyRec.id,
-            masked: maskKey(keyRec.key),
-            index: poolIndex,
-            nodeId: node.id,
-            model: nodeModel,
-            origin: originName,
-          }
-          nodeKeyTries.push({
-            keyId: keyRec.id,
-            masked: maskKey(keyRec.key),
-            index: poolIndex,
-            ok: true,
-            status: statusCode,
-            elapsedMs: keyMs,
-            error: "",
-          })
-
-          if (isSse) {
-            successResponse = new Response(response!.body, {
-              status: 200,
-              headers: {
-                "content-type": contentType,
-                "cache-control": "no-cache",
-                "x-accel-buffering": "no",
-                ...CORS_HEADERS,
-              },
+            upstreamTried = true
+            sawAttempt = true
+            response = await fetch(baseUrl + target.endpoint, {
+              method: "POST",
+              headers: keyHeaders,
+              body: outboundBody,
+              signal: controller.signal,
             })
-          } else {
-            try {
-              const parsed = JSON.parse(respText)
-              successResponse = json(parsed, 200, { "cache-control": "no-store" })
-            } catch {
-              successResponse = new Response(respText, {
+            statusCode = response.status
+            contentType = response.headers.get("content-type") || ""
+            const isSseSuccess = statusCode >= 200 && statusCode < 300 && wantStream && contentType.indexOf("text/event-stream") >= 0
+            if (isSseSuccess) {
+              sseBody = response.body
+            } else {
+              respText = await response.text()
+            }
+          } catch (err) {
+            netErr = String((err as Error)?.message || err)
+            sseBody = null
+          }
+          clearTimeout(timer)
+
+          const keyMs = nowMs() - t0
+          attempts++
+          keysTriedThisNode++
+
+          const isSuccess = !netErr && statusCode >= 200 && statusCode < 300
+          if (isSuccess && !netErr) {
+            await keySuccess(env, keyRec.id)
+            await nodeSuccess(env, node, settings.reset_on_success)
+            okFlag = true
+            nodeOk = true
+            okNodeLabel = originName + "/" + nodeModel
+            okKeyInfo = {
+              keyId: keyRec.id,
+              masked: maskKey(keyRec.key),
+              index: poolIndex,
+              nodeId: node.id,
+              model: nodeModel,
+              origin: originName,
+            }
+            nodeKeyTries.push({
+              keyId: keyRec.id,
+              masked: maskKey(keyRec.key),
+              index: poolIndex,
+              ok: true,
+              status: statusCode,
+              elapsedMs: keyMs,
+              error: "",
+            })
+
+            if (sseBody) {
+              const relay = relayStreamWithIdle(sseBody, controller, idleMs)
+              successResponse = new Response(relay, {
                 status: 200,
                 headers: {
-                  "content-type": contentType || "application/json; charset=utf-8",
-                  "cache-control": "no-store",
+                  "content-type": contentType || "text/event-stream; charset=utf-8",
+                  "cache-control": "no-cache",
+                  "x-accel-buffering": "no",
                   ...CORS_HEADERS,
                 },
               })
+            } else {
+              try {
+                const parsed = JSON.parse(respText)
+                successResponse = json(parsed, 200, { "cache-control": "no-store" })
+              } catch {
+                successResponse = new Response(respText, {
+                  status: 200,
+                  headers: {
+                    "content-type": contentType || "application/json; charset=utf-8",
+                    "cache-control": "no-store",
+                    ...CORS_HEADERS,
+                  },
+                })
+              }
             }
+            break
           }
-          break
-        }
 
-        if (isClientFault) {
-          const rejectReason = "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
-          nodeLastReason = rejectReason
+          const kind = classifyFailure(statusCode, netErr, respText, contentType)
+          const reason = describeFailure(statusCode, netErr, respText, contentType, timedOut)
+          nodeLastReason = reason
           nodeLastStatus = statusCode
-          lastStatus = statusCode
-          lastErr = rejectReason
-          nodeRejected = true
+          lastStatus = statusCode || 502
+          lastErr = reason
           nodeKeyTries.push({
             keyId: keyRec.id,
             masked: maskKey(keyRec.key),
@@ -521,46 +744,49 @@ export async function handleGateway(
             ok: false,
             status: statusCode,
             elapsedMs: keyMs,
-            error: clip(rejectReason, 160),
+            error: clip(reason, 200),
           })
+
+          if (kind === "client") {
+            sawNon429Failure = true
+            // 请求本身被拒（模型名不对、参数非法）：不罚节点、不罚密钥，但换下一个节点试
+            nodeRejected = true
+            clientReject = { status: statusCode, message: reason }
+            break
+          }
+
+          if (kind === "key") {
+            // 401 / JSON 形式的 403：密钥问题，只记密钥失败，换下一把钥匙
+            await keyFailure(env, keyRec.id)
+            break
+          }
+
+          // fault / edge：上游故障（含 Azure App Gateway 这类边缘网关的 HTML 403）
+          nodeFault = true
+          anyFault = true
+          if (statusCode !== 429) sawNon429Failure = true
+          if (kind === "fault") await keyFailure(env, keyRec.id)
+
+          // 同一节点再试一次（只对网络错误 / 5xx / 408 / 429 这类可重试故障）
+          const canRetrySame = kind === "fault" && keyTry + 1 < maxTriesForKey && deadline - nowMs() > 2500
+          if (canRetrySame) {
+            await sleep(Math.min(600, Math.max(150, 150 * (keyTry + 1))))
+            continue
+          }
+          // 这个节点不行，换下一个节点
           break
         }
 
-        if (!isAuthFault) nodeInfrFault = true
-        await keyFailure(env, keyRec.id)
-        const keyReason = netErr
-          ? clip(netErr, 200)
-          : "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
-        nodeLastReason = keyReason
-        nodeLastStatus = statusCode
-        lastStatus = statusCode || 502
-        lastErr = keyReason
-        nodeKeyTries.push({
-          keyId: keyRec.id,
-          masked: maskKey(keyRec.key),
-          index: poolIndex,
-          ok: false,
-          status: statusCode,
-          elapsedMs: keyMs,
-          error: clip(keyReason, 160),
-        })
+        if (nodeOk) break
+        if (nodeRejected) break
       }
 
       if (nodeOk) break
 
       nodeAttempts++
-      if (!nodeLastStatus) nodeLastStatus = 502
-      let sameKeyErr = nodeKeyTries.length > 1
-      const firstKeyErr = nodeKeyTries.length ? String(nodeKeyTries[0].error || "") : ""
-      for (const row of nodeKeyTries) {
-        if (String(row.error || "") !== firstKeyErr) sameKeyErr = false
-      }
-      const nodeFailReason =
-        nodeRejected || (sameKeyErr && firstKeyErr.indexOf("HTTP ") === 0)
-          ? "上游拒绝：" + (nodeRejected ? nodeLastReason : firstKeyErr)
-          : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
-      if (nodeInfrFault) await nodeFailure(env, node, nodeFailReason, settings)
-      lastErr = clip(nodeFailReason, 240)
+      const nodeFailReason = clip(nodeLastReason, 480)
+      if (nodeFault) await nodeFailure(env, node, "上游 " + originName + "：" + nodeFailReason, settings)
+      lastErr = clip("上游 " + originName + "（" + nodeModel + "）：" + nodeLastReason, 400)
       triedNodes.push({
         nodeId: node.id,
         model: nodeModel,
@@ -592,18 +818,60 @@ export async function handleGateway(
     }
     ctx.waitUntil(writeLog(env, chain ? chain.id : "", attempts, totalMs, okFlag, detail))
 
-    if (okFlag && successResponse) return successResponse
+    if (okFlag && successResponse) {
+      const headers = new Headers(successResponse.headers)
+      headers.set("x-gateway-attempts", String(attempts))
+      if (okNodeLabel) headers.set("x-gateway-node", okNodeLabel)
+      return new Response(successResponse.body, { status: successResponse.status, headers })
+    }
 
-    const failStatus = lastStatus >= 400 && lastStatus < 500 ? lastStatus : 502
-    const message = lastErr || "网关没有可用节点"
+    const summary = triedNodes
+      .filter((row) => !row.skipped)
+      .map((row) => "[" + String(row.origin || "?") + "/" + String(row.model || "?") + "] " + String(row.error || "失败"))
+    const message = summary.length ? "所有上游都失败：" + clip(summary.join("；"), 900) : lastErr || "网关没有可用节点"
+    const detailList = triedNodes
+      .filter((row) => !row.skipped)
+      .slice(0, 16)
+      .map((row) => ({
+        origin: String(row.origin || ""),
+        model: String(row.model || ""),
+        error: clip(String(row.error || ""), 200),
+        keysTried: Number(row.keysTried || 0),
+      }))
+
+    // 「请求本身被拒」且全程没有上游故障 → 原样把 4xx 交回去，让调用方自己改请求
+    const clientStatuses = [400, 405, 409, 413, 415, 422]
+    if (!anyFault && clientReject && clientStatuses.indexOf(clientReject.status) >= 0) {
+      return json(
+        {
+          error: { message: clientReject.message, type: "gateway_request_rejected" },
+          message: clientReject.message,
+          fingerprint: fingerprint(),
+          upstream_status: clientReject.status,
+          attempts: detailList,
+        },
+        clientReject.status,
+      )
+    }
+
+    // 其余情况（超时 / 5xx / 429 / 边缘网关拦截 / 节点全在封禁或冷却）统一回 503 或 429，
+    // 并显式告诉客户端「可以重试」（x-should-retry: true），避免一次抖动就中断整轮对话。
+    const retryStatus = sawAttempt && !sawNon429Failure && lastStatus === 429 ? 429 : 503
+    const retryHeaders: Record<string, string> = {
+      "x-should-retry": "true",
+      "retry-after": retryStatus === 429 ? "3" : "2",
+      "x-gateway-attempts": String(attempts),
+    }
     return json(
       {
-        error: { message, type: "gateway_error" },
+        error: { message, type: "gateway_error", retryable: true },
         message,
         fingerprint: fingerprint(),
         upstream_status: lastStatus,
+        attempts: detailList,
       },
-      failStatus,
+      retryStatus,
+      retryHeaders,
     )
   } catch (outerErr) {
     const message = String((outerErr as Error)?.message || outerErr)
@@ -692,7 +960,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
     let attempts = 0
     let nodeAttempts = 0
 
-    for (const node of orderNodesForAttempt(nodes, 0)) {
+    for (const node of await orderNodesForAttempt(env, nodes, 0, settings, chainId || "test")) {
       if (nodeAttempts >= settings.max_attempts) break
       if (!node.enabled) continue
       if (requestHasImage && !node.vision) {
@@ -789,6 +1057,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
         const t0 = nowMs()
         let statusCode = 0
         let respText = ""
+        let contentType = ""
         let netErr = ""
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeoutSec * 1000)
@@ -801,6 +1070,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
             signal: controller.signal,
           })
           statusCode = res.status
+          contentType = res.headers.get("content-type") || ""
           respText = await res.text()
         } catch (err) {
           netErr = String((err as Error)?.message || err)
@@ -852,11 +1122,9 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
           break
         }
 
-        const isAuthFault = statusCode === 401 || statusCode === 403
-        const isClientFault =
-          !netErr && !isAuthFault && statusCode >= 400 && statusCode < 500 && statusCode !== 429 && statusCode !== 408
-        if (isClientFault) {
-          const rejectText = "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
+        const kind = classifyFailure(statusCode, netErr, respText, contentType)
+        if (kind === "client") {
+          const rejectText = describeFailure(statusCode, netErr, respText, contentType, false)
           nodeLastReason = rejectText
           nodeRejected = true
           jumps.push({
@@ -872,9 +1140,9 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
           })
           break
         }
-        if (!isAuthFault) nodeInfrFault = true
-        await keyFailure(env, keyRec.id)
-        const reason = netErr ? clip(netErr, 180) : "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
+        if (kind !== "key") nodeInfrFault = true
+        if (kind === "fault" || kind === "key") await keyFailure(env, keyRec.id)
+        const reason = describeFailure(statusCode, netErr, respText, contentType, false)
         nodeLastReason = reason
         jumps.push({
           node: nodeModel,
@@ -898,10 +1166,9 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
       for (const row of nodeTries) {
         if (String(row.error || "") !== firstKeyErr) sameKeyErr = false
       }
-      const nodeFailReason =
-        nodeRejected || (sameKeyErr && firstKeyErr.indexOf("HTTP ") === 0)
-          ? "上游拒绝：" + (nodeRejected ? nodeLastReason : firstKeyErr)
-          : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
+      const nodeFailReason = nodeRejected
+        ? "上游拒绝：" + nodeLastReason
+        : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
       if (nodeInfrFault) await nodeFailure(env, node, nodeFailReason, settings)
       if (!settings.failover_enabled) break
     }
@@ -1042,7 +1309,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
             if (mid) keyModels.push(mid)
           }
         }
-        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw), 160)
+        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw, res.headers.get("content-type") || ""), 160)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {
@@ -1145,7 +1412,7 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
         })
         statusCode = res.status
         const raw = await res.text()
-        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw), 160)
+        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw, res.headers.get("content-type") || ""), 160)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {

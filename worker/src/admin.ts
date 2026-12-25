@@ -26,7 +26,7 @@ const BOOL_FIELDS: Record<string, string[]> = {
   gw_keys: ["enabled"],
   gw_chains: ["enabled"],
   gw_chain_nodes: ["enabled", "vision"],
-  gw_settings: ["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled"],
+  gw_settings: ["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled", "retry_same_node"],
   gw_logs: ["ok"],
 }
 
@@ -34,10 +34,10 @@ const INT_FIELDS: Record<string, string[]> = {
   gw_origins: ["timeout_sec", "sort"],
   gw_keys: ["req_count", "fail_count"],
   gw_chains: ["sort"],
-  gw_chain_nodes: ["position", "fail_count", "ban_count", "ok_count", "fail_total"],
+  gw_chain_nodes: ["position", "fail_count", "ban_count", "ok_count", "fail_total", "weight", "req_count"],
   gw_settings: [
     "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
-    "cooldown_sec", "node_timeout_sec", "max_attempts",
+    "cooldown_sec", "node_timeout_sec", "max_attempts", "request_budget_sec", "stream_idle_sec",
   ],
   gw_logs: ["attempts", "elapsed_ms"],
 }
@@ -58,11 +58,13 @@ const FIELD_WHITELIST: Record<string, string[]> = {
   gw_chain_nodes: [
     "chain_id", "origin", "model", "position", "enabled", "vision",
     "fail_count", "ban_count", "ok_count", "fail_total", "last_error", "banned_until", "cooldown_until",
+    "weight", "req_count",
   ],
   gw_settings: [
     "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
     "cooldown_sec", "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
-    "key_rotation", "stream_enabled", "gateway_key",
+    "key_rotation", "stream_enabled", "gateway_key", "routing_mode", "request_budget_sec",
+    "retry_same_node", "stream_idle_sec",
   ],
   gw_logs: [],
 }
@@ -303,6 +305,7 @@ export async function exportConfig(env: Env): Promise<Response> {
           model: n.model,
           position: n.position,
           enabled: n.enabled,
+          weight: n.weight,
         })),
     }))
 
@@ -322,6 +325,10 @@ export async function exportConfig(env: Env): Promise<Response> {
         failover_enabled: settings.failover_enabled,
         key_rotation: settings.key_rotation,
         stream_enabled: settings.stream_enabled,
+        routing_mode: settings.routing_mode,
+        request_budget_sec: settings.request_budget_sec,
+        retry_same_node: settings.retry_same_node,
+        stream_idle_sec: settings.stream_idle_sec,
       },
       origins: originsOut,
       chains: chainsOut,
@@ -353,20 +360,25 @@ export async function importConfig(request: Request, env: Env): Promise<Response
     await run(
       env.DB,
       `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
-        cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
-       VALUES ('default', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key,
+        routing_mode, request_budget_sec, retry_same_node, stream_idle_sec)
+       VALUES ('default', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       Number(st.failed_threshold) || 3,
       Number(st.base_ban_sec) || 60,
       Number(st.ban_multiplier) || 2,
       Number(st.max_ban_sec) || 1800,
       st.cooldown_sec === undefined ? 15 : Number(st.cooldown_sec) || 0,
       Number(st.node_timeout_sec) || 30,
-      Number(st.max_attempts) || 3,
+      Number(st.max_attempts) || 8,
       st.reset_on_success !== false ? 1 : 0,
       st.failover_enabled !== false ? 1 : 0,
       st.key_rotation !== false ? 1 : 0,
       st.stream_enabled !== false ? 1 : 0,
       String(st.gateway_key || ""),
+      String(st.routing_mode || "health_rr"),
+      Number(st.request_budget_sec) || 100,
+      st.retry_same_node !== false ? 1 : 0,
+      Number(st.stream_idle_sec) || 90,
     )
 
     const nameToId: Record<string, string> = {}
@@ -420,15 +432,16 @@ export async function importConfig(request: Request, env: Env): Promise<Response
         if (!originId) continue
         await run(
           env.DB,
-          `INSERT INTO chain_nodes (id, chain_id, origin, model, position, enabled, vision,
+          `INSERT INTO chain_nodes (id, chain_id, origin, model, position, enabled, vision, weight,
             fail_count, ban_count, ok_count, fail_total, last_error, banned_until)
-           VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, '', '')`,
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, 0, 0, 0, '', '')`,
           newId(),
           chainId,
           originId,
           String(node.model || ""),
           Number(node.position ?? n),
           node.enabled === false ? 0 : 1,
+          Number(node.weight) > 0 ? Number(node.weight) : 1,
         )
       }
     }

@@ -43,7 +43,17 @@ export function mapSettings(row: Record<string, unknown>): Settings {
     key_rotation: boolOf(row.key_rotation ?? 1),
     stream_enabled: boolOf(row.stream_enabled ?? 1),
     gateway_key: String(row.gateway_key ?? ""),
+    routing_mode: routingModeOf(row.routing_mode),
+    request_budget_sec: Number(row.request_budget_sec) > 0 ? Number(row.request_budget_sec) : DEFAULT_SETTINGS.request_budget_sec,
+    retry_same_node: boolOf(row.retry_same_node ?? 1),
+    stream_idle_sec: Number(row.stream_idle_sec) > 0 ? Number(row.stream_idle_sec) : DEFAULT_SETTINGS.stream_idle_sec,
   }
+}
+
+export function routingModeOf(value: unknown): Settings["routing_mode"] {
+  const s = String(value ?? "")
+  if (s === "round_robin" || s === "weighted" || s === "fallback" || s === "health_rr") return s
+  return "health_rr"
 }
 
 export async function getSettings(env: Env): Promise<Settings> {
@@ -65,17 +75,19 @@ export async function patchSettings(env: Env, patch: Record<string, unknown>): P
   const allowed = [
     "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
     "cooldown_sec", "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
-    "key_rotation", "stream_enabled", "gateway_key",
+    "key_rotation", "stream_enabled", "gateway_key", "routing_mode", "request_budget_sec",
+    "retry_same_node", "stream_idle_sec",
   ]
   const sets: string[] = []
   const args: unknown[] = []
   for (const field of allowed) {
     if (!(field in patch)) continue
     let value: unknown = patch[field]
-    if (["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled"].includes(field)) value = value ? 1 : 0
-    if (["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "cooldown_sec", "node_timeout_sec", "max_attempts"].includes(field)) {
+    if (["reset_on_success", "failover_enabled", "key_rotation", "stream_enabled", "retry_same_node"].includes(field)) value = value ? 1 : 0
+    if (["failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec", "cooldown_sec", "node_timeout_sec", "max_attempts", "request_budget_sec", "stream_idle_sec"].includes(field)) {
       value = Number(value) || 0
     }
+    if (field === "routing_mode") value = routingModeOf(value)
     sets.push(`${field} = ?`)
     args.push(value)
   }
@@ -141,7 +153,20 @@ export function mapNode(row: Record<string, unknown>): NodeRow {
     last_error: String(row.last_error ?? ""),
     banned_until: String(row.banned_until ?? ""),
     cooldown_until: String(row.cooldown_until ?? ""),
+    weight: Number(row.weight) > 0 ? Number(row.weight) : 1,
+    req_count: Number(row.req_count ?? 0),
+    last_used: String(row.last_used ?? ""),
   }
+}
+
+/** 自增计数器（跨请求的轮询指针）。返回自增后的值。 */
+export async function nextCounter(env: Env, key: string): Promise<number> {
+  const row = await first<{ value: number }>(
+    env.DB,
+    "INSERT INTO counters (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value",
+    key,
+  )
+  return Number(row?.value || 1)
 }
 
 export async function listOrigins(env: Env): Promise<OriginRow[]> {

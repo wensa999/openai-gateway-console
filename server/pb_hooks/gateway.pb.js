@@ -85,8 +85,32 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
   function fingerprint() {
     return "gw_" + nowMs().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
   }
+  function looksLikeHtml(text) {
+    var head = String(text || "").replace(/^\s+/, "").slice(0, 200).toLowerCase()
+    if (!head) return false
+    if (head.indexOf("<!doctype") === 0 || head.indexOf("<html") === 0 || head.indexOf("<head") === 0 || head.indexOf("<body") === 0) return true
+    return head.indexOf("<") === 0 && (head.indexOf("<html") >= 0 || head.indexOf("<title") >= 0 || head.indexOf("<center") >= 0)
+  }
+  // 上游边缘网关（Azure Application Gateway / WAF / Nginx）的错误页抽成一句人话
+  function htmlErrSummary(text) {
+    var raw = String(text || "")
+    var clean = function (value) { return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "") }
+    var title = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    var h1 = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)
+    var summary = clean(title ? title[1] : "") || clean(h1 ? h1[1] : "") || clean(raw).slice(0, 120)
+    var tail = clean(raw.slice(-400))
+    var extra = ""
+    if (tail) {
+      var idx = tail.toLowerCase().indexOf(summary.toLowerCase())
+      if (idx >= 0) tail = (tail.slice(0, idx) + " " + tail.slice(idx + summary.length)).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "")
+      if (tail) extra = tail.length > 80 ? tail.slice(-80) : tail
+    }
+    var out = summary + (extra ? " | " + extra : "")
+    return out || "HTML 错误页"
+  }
   function errMsgOf(text) {
     var s = String(text || "")
+    if (looksLikeHtml(s)) return htmlErrSummary(s)
     try {
       var obj = JSON.parse(s)
       if (obj) {
@@ -95,7 +119,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         if (obj.message) return String(obj.message)
       }
     } catch (_) {}
-    return s
+    return s.replace(/\s+/g, " ")
   }
   function clip(s, max) {
     var t = String(s || "")
@@ -114,7 +138,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     rec.set("cooldown_sec", 15)
     rec.set("reset_on_success", true)
     rec.set("node_timeout_sec", 30)
-    rec.set("max_attempts", 3)
+    rec.set("max_attempts", 8)
     rec.set("failover_enabled", true)
     rec.set("key_rotation", true)
     rec.set("stream_enabled", true)
@@ -208,7 +232,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     if (isNaN(cooldownSec) || cooldownSec <= 0) cooldownSec = 15
     var resetOnOk = st.get("reset_on_success") !== false
     var nodeTimeout = Number(st.get("node_timeout_sec")) || 30
-    var maxAttempts = Number(st.get("max_attempts")) || 3
+    var maxAttempts = Number(st.get("max_attempts")) || 8
     var failover = st.get("failover_enabled") !== false
     var rotation = st.get("key_rotation") !== false
     var streamEnabled = st.get("stream_enabled") !== false
@@ -449,6 +473,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
 
     var attempts = 0       // 上游请求总次数（= 实际试过的密钥数）
     var nodeAttempts = 0   // 已尝试的节点数（受 max_attempts 约束）
+    var allFaultsAreRateLimit = true   // 直到出现一次非 429 的故障才置 false
     var startedAt = nowMs()
     var okFlag = false
     var outParsed = null
@@ -574,8 +599,11 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         }
 
         // 请求本身的问题（400/404/413/422…）不是钥匙也不是上游的锅：不记失败、不封禁
-        var isAuthFault = statusCode === 401 || statusCode === 403
-        var isClientFault = !netErr && !isAuthFault && statusCode >= 400 && statusCode < 500 &&
+        // 403 但响应是 HTML（Azure Application Gateway / WAF 错误页）= 上游入口层拦截：
+        // 这是上游故障，换下一个节点并让节点冷却，绝不把 HTML 抛给调用方
+        var edgeBlocked = !netErr && statusCode === 403 && looksLikeHtml(respText)
+        var isAuthFault = statusCode === 401 || (statusCode === 403 && !edgeBlocked)
+        var isClientFault = !netErr && !isAuthFault && !edgeBlocked && statusCode >= 400 && statusCode < 500 &&
           statusCode !== 429 && statusCode !== 408
         if (isClientFault) {
           var rejectReason = "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
@@ -588,15 +616,18 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
           break
         }
         // 网络/5xx/限流才算这个节点不稳；401/403 只是钥匙的问题
-        if (!isAuthFault) nodeInfrFault = true
-        // 失败的这把：独立记 fail_count，绝不因此把节点打进封禁
-        keyRec.set("fail_count", (Number(keyRec.get("fail_count")) || 0) + 1)
-        keyRec.set("last_used", new Date().toISOString())
-        try { $app.save(keyRec) } catch (_) {}
+        if (!isAuthFault || edgeBlocked) nodeInfrFault = true
+        // 失败的这把：独立记 fail_count，绝不因此把节点打进封禁；边缘网关拦截不怪钥匙
+        if (!edgeBlocked) {
+          keyRec.set("fail_count", (Number(keyRec.get("fail_count")) || 0) + 1)
+          keyRec.set("last_used", new Date().toISOString())
+          try { $app.save(keyRec) } catch (_) {}
+        }
         var keyReason = netErr ? clip(netErr, 200) : "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
         nodeLastReason = keyReason
         nodeLastStatus = statusCode
         lastStatus = statusCode || 502
+        if (statusCode !== 429) allFaultsAreRateLimit = false
         lastErr = keyReason
         nodeKeyTries.push({ keyId: String(keyRec.id), masked: maskKey(keyVal), index: poolIndex, ok: false, status: statusCode, elapsedMs: keyMs, error: clip(keyReason, 160) })
       }
@@ -669,10 +700,21 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
       return e.string(200, outRaw)
     }
 
-    // 请求本身被上游拒（4xx）时把真实状态码透给调用方，别一律包装成 502
-    var failStatus = lastStatus >= 400 && lastStatus < 500 ? lastStatus : 502
+    // 全部节点都失败时判该回什么：
+    //   - 请求本身被拒（400/404/413/422…）→ 原样透 4xx，让调用方改请求
+    //   - 上游故障（超时 / 5xx / 429 / 边缘网关拦截 / 节点全在封禁）→ 503 或 429 + x-should-retry
+    var clientStatuses = [400, 405, 409, 413, 415, 422]
+    var clientRejected = clientStatuses.indexOf(lastStatus) >= 0
+    var retryStatus = lastStatus === 429 && allFaultsAreRateLimit ? 429 : 503
+    var failStatus = clientRejected ? lastStatus : retryStatus
+    if (!clientRejected) {
+      try {
+        e.response.header().set("x-should-retry", "true")
+        e.response.header().set("retry-after", retryStatus === 429 ? "3" : "2")
+      } catch (_) {}
+    }
     return e.json(failStatus, {
-      error: { message: lastErr || "网关没有可用节点", type: "gateway_error" },
+      error: { message: lastErr || "网关没有可用节点", type: "gateway_error", retryable: !clientRejected },
       message: lastErr || "网关没有可用节点",
       fingerprint: fingerprint(),
       upstream_status: lastStatus,
@@ -705,7 +747,7 @@ routerAdd("GET", "/api/gw/settings", function (e) {
       rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
-      rec.set("max_attempts", 3)
+      rec.set("max_attempts", 8)
       rec.set("failover_enabled", true)
       rec.set("key_rotation", true)
       rec.set("stream_enabled", true)
@@ -721,7 +763,7 @@ routerAdd("GET", "/api/gw/settings", function (e) {
       cooldown_sec: Number(rec.get("cooldown_sec")) > 0 ? Number(rec.get("cooldown_sec")) : 15,
       reset_on_success: rec.get("reset_on_success") !== false,
       node_timeout_sec: Number(rec.get("node_timeout_sec")) || 30,
-      max_attempts: Number(rec.get("max_attempts")) || 3,
+      max_attempts: Number(rec.get("max_attempts")) || 8,
       failover_enabled: rec.get("failover_enabled") !== false,
       key_rotation: rec.get("key_rotation") !== false,
       stream_enabled: rec.get("stream_enabled") !== false,
@@ -755,7 +797,7 @@ routerAdd("PATCH", "/api/gw/settings", function (e) {
       rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
-      rec.set("max_attempts", 3)
+      rec.set("max_attempts", 8)
       rec.set("failover_enabled", true)
       rec.set("key_rotation", true)
       rec.set("stream_enabled", true)
@@ -788,7 +830,7 @@ routerAdd("PATCH", "/api/gw/settings", function (e) {
       cooldown_sec: Number(rec.get("cooldown_sec")) > 0 ? Number(rec.get("cooldown_sec")) : 15,
       reset_on_success: rec.get("reset_on_success") !== false,
       node_timeout_sec: Number(rec.get("node_timeout_sec")) || 30,
-      max_attempts: Number(rec.get("max_attempts")) || 3,
+      max_attempts: Number(rec.get("max_attempts")) || 8,
       failover_enabled: rec.get("failover_enabled") !== false,
       key_rotation: rec.get("key_rotation") !== false,
       stream_enabled: rec.get("stream_enabled") !== false,
@@ -1038,8 +1080,32 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
     if (t.length > max) return t.slice(0, max) + "…"
     return t
   }
+  function looksLikeHtml(text) {
+    var head = String(text || "").replace(/^\s+/, "").slice(0, 200).toLowerCase()
+    if (!head) return false
+    if (head.indexOf("<!doctype") === 0 || head.indexOf("<html") === 0 || head.indexOf("<head") === 0 || head.indexOf("<body") === 0) return true
+    return head.indexOf("<") === 0 && (head.indexOf("<html") >= 0 || head.indexOf("<title") >= 0 || head.indexOf("<center") >= 0)
+  }
+  // 上游边缘网关（Azure Application Gateway / WAF / Nginx）的错误页抽成一句人话
+  function htmlErrSummary(text) {
+    var raw = String(text || "")
+    var clean = function (value) { return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "") }
+    var title = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    var h1 = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)
+    var summary = clean(title ? title[1] : "") || clean(h1 ? h1[1] : "") || clean(raw).slice(0, 120)
+    var tail = clean(raw.slice(-400))
+    var extra = ""
+    if (tail) {
+      var idx = tail.toLowerCase().indexOf(summary.toLowerCase())
+      if (idx >= 0) tail = (tail.slice(0, idx) + " " + tail.slice(idx + summary.length)).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "")
+      if (tail) extra = tail.length > 80 ? tail.slice(-80) : tail
+    }
+    var out = summary + (extra ? " | " + extra : "")
+    return out || "HTML 错误页"
+  }
   function errMsgOf(text) {
     var s = String(text || "")
+    if (looksLikeHtml(s)) return htmlErrSummary(s)
     try {
       var obj = JSON.parse(s)
       if (obj) {
@@ -1048,7 +1114,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
         if (obj.message) return String(obj.message)
       }
     } catch (_) {}
-    return s
+    return s.replace(/\s+/g, " ")
   }
   try {
     e.response.header().set("Access-Control-Allow-Origin", "*")
@@ -1207,8 +1273,32 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
     if (t.length > max) return t.slice(0, max) + "…"
     return t
   }
+  function looksLikeHtml(text) {
+    var head = String(text || "").replace(/^\s+/, "").slice(0, 200).toLowerCase()
+    if (!head) return false
+    if (head.indexOf("<!doctype") === 0 || head.indexOf("<html") === 0 || head.indexOf("<head") === 0 || head.indexOf("<body") === 0) return true
+    return head.indexOf("<") === 0 && (head.indexOf("<html") >= 0 || head.indexOf("<title") >= 0 || head.indexOf("<center") >= 0)
+  }
+  // 上游边缘网关（Azure Application Gateway / WAF / Nginx）的错误页抽成一句人话
+  function htmlErrSummary(text) {
+    var raw = String(text || "")
+    var clean = function (value) { return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "") }
+    var title = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    var h1 = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)
+    var summary = clean(title ? title[1] : "") || clean(h1 ? h1[1] : "") || clean(raw).slice(0, 120)
+    var tail = clean(raw.slice(-400))
+    var extra = ""
+    if (tail) {
+      var idx = tail.toLowerCase().indexOf(summary.toLowerCase())
+      if (idx >= 0) tail = (tail.slice(0, idx) + " " + tail.slice(idx + summary.length)).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "")
+      if (tail) extra = tail.length > 80 ? tail.slice(-80) : tail
+    }
+    var out = summary + (extra ? " | " + extra : "")
+    return out || "HTML 错误页"
+  }
   function errMsgOf(text) {
     var s = String(text || "")
+    if (looksLikeHtml(s)) return htmlErrSummary(s)
     try {
       var obj = JSON.parse(s)
       if (obj) {
@@ -1217,7 +1307,7 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
         if (obj.message) return String(obj.message)
       }
     } catch (_) {}
-    return s
+    return s.replace(/\s+/g, " ")
   }
   try {
     e.response.header().set("Access-Control-Allow-Origin", "*")
@@ -1471,8 +1561,31 @@ routerAdd("POST", "/api/gw/test", function (e) {
       var ss = total % 60
       return (mm < 10 ? "0" + mm : "" + mm) + ":" + (ss < 10 ? "0" + ss : "" + ss)
     }
+    function looksLikeHtml(text) {
+      var head = String(text || "").replace(/^\s+/, "").slice(0, 200).toLowerCase()
+      if (!head) return false
+      if (head.indexOf("<!doctype") === 0 || head.indexOf("<html") === 0 || head.indexOf("<head") === 0 || head.indexOf("<body") === 0) return true
+      return head.indexOf("<") === 0 && (head.indexOf("<html") >= 0 || head.indexOf("<title") >= 0 || head.indexOf("<center") >= 0)
+    }
+    function htmlErrSummary(text) {
+      var raw = String(text || "")
+      var clean = function (value) { return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "") }
+      var title = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+      var h1 = raw.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)
+      var summary = clean(title ? title[1] : "") || clean(h1 ? h1[1] : "") || clean(raw).slice(0, 120)
+      var tail = clean(raw.slice(-400))
+      var extra = ""
+      if (tail) {
+        var idx = tail.toLowerCase().indexOf(summary.toLowerCase())
+        if (idx >= 0) tail = (tail.slice(0, idx) + " " + tail.slice(idx + summary.length)).replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "")
+        if (tail) extra = tail.length > 80 ? tail.slice(-80) : tail
+      }
+      var out = summary + (extra ? " | " + extra : "")
+      return out || "HTML 错误页"
+    }
     function errMsgOf(text) {
       var s = String(text || "")
+      if (looksLikeHtml(s)) return htmlErrSummary(s)
       try {
         var obj = JSON.parse(s)
         if (obj) {
@@ -1481,7 +1594,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
           if (obj.message) return String(obj.message)
         }
       } catch (_) {}
-      return s
+      return s.replace(/\s+/g, " ")
     }
     function clip(s, max) {
       var t = String(s || "")
@@ -1500,7 +1613,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
       rec.set("cooldown_sec", 15)
       rec.set("reset_on_success", true)
       rec.set("node_timeout_sec", 30)
-      rec.set("max_attempts", 3)
+      rec.set("max_attempts", 8)
       rec.set("failover_enabled", true)
       rec.set("key_rotation", true)
       rec.set("stream_enabled", true)
@@ -1697,7 +1810,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
     if (isNaN(cooldownSec) || cooldownSec <= 0) cooldownSec = 15
     var resetOnOk = st.get("reset_on_success") !== false
     var nodeTimeout = Number(st.get("node_timeout_sec")) || 30
-    var maxAttempts = Number(st.get("max_attempts")) || 3
+    var maxAttempts = Number(st.get("max_attempts")) || 8
     var failover = st.get("failover_enabled") !== false
     var rotation = st.get("key_rotation") !== false
     var streamEnabled = st.get("stream_enabled") !== false
@@ -1731,6 +1844,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
     var content = ""
     var attempts = 0       // 上游请求总次数（= 实际试过的密钥数）
     var nodeAttempts = 0   // 已尝试的节点数（受 max_attempts 约束）
+    var allFaultsAreRateLimit = true   // 直到出现一次非 429 的故障才置 false
     var startedAt = nowMs()
 
     // 正常节点优先，冷却中的节点挪到最后（仅在其他节点都不可用时兜底尝试）
@@ -1883,8 +1997,11 @@ routerAdd("POST", "/api/gw/test", function (e) {
         }
 
         // 请求本身的问题（400/404/413/422…）不是钥匙也不是上游的锅：不记失败、不封禁
-        var isAuthFault = statusCode === 401 || statusCode === 403
-        var isClientFault = !netErr && !isAuthFault && statusCode >= 400 && statusCode < 500 &&
+        // 403 但响应是 HTML（Azure Application Gateway / WAF 错误页）= 上游入口层拦截：
+        // 这是上游故障，换下一个节点并让节点冷却，绝不把 HTML 抛给调用方
+        var edgeBlocked = !netErr && statusCode === 403 && looksLikeHtml(respText)
+        var isAuthFault = statusCode === 401 || (statusCode === 403 && !edgeBlocked)
+        var isClientFault = !netErr && !isAuthFault && !edgeBlocked && statusCode >= 400 && statusCode < 500 &&
           statusCode !== 429 && statusCode !== 408
         if (isClientFault) {
           var rejectText = "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
@@ -1896,11 +2013,13 @@ routerAdd("POST", "/api/gw/test", function (e) {
           })
           break
         }
-        if (!isAuthFault) nodeInfrFault = true
-        // 失败的这把：独立记 fail_count，不影响节点级失败计数
-        keyRec.set("fail_count", (Number(keyRec.get("fail_count")) || 0) + 1)
-        keyRec.set("last_used", new Date().toISOString())
-        try { $app.save(keyRec) } catch (_) {}
+        if (!isAuthFault || edgeBlocked) nodeInfrFault = true
+        // 失败的这把：独立记 fail_count，不影响节点级失败计数；边缘网关拦截不怪钥匙
+        if (!edgeBlocked) {
+          keyRec.set("fail_count", (Number(keyRec.get("fail_count")) || 0) + 1)
+          keyRec.set("last_used", new Date().toISOString())
+          try { $app.save(keyRec) } catch (_) {}
+        }
         var reason = netErr ? clip(netErr, 180) : "HTTP " + statusCode + " " + clip(errMsgOf(respText), 160)
         nodeLastReason = reason
         jumps.push({
