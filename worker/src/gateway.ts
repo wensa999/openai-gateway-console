@@ -1201,7 +1201,10 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
       ) {
         testMessage = "上游拒绝了这次请求：" + lastFailError
       } else if (lastFailStatus === 401 || lastFailStatus === 403) {
-        testMessage = "密钥被上游拒绝：" + lastFailError
+        // 403 但上游回的是 HTML 错误页 → 已经按边缘网关拦截记账，提示别误导成钥匙问题
+        testMessage = lastFailError.indexOf("边缘网关") >= 0
+          ? "上游边缘网关拦截了请求（节点已进冷却，会自动切其它节点）：" + lastFailError
+          : "密钥被上游拒绝：" + lastFailError
       } else if (!upstreamTried && bannedSkips > 0) {
         testMessage = "链路上的节点都在封禁中，暂时没有可用节点"
       } else {

@@ -2093,7 +2093,10 @@ routerAdd("POST", "/api/gw/test", function (e) {
       } else if (lastFailStatus >= 400 && lastFailStatus < 500 && lastFailStatus !== 401 && lastFailStatus !== 403 && lastFailStatus !== 429 && lastFailStatus !== 408) {
         testMessage = "上游拒绝了这次请求：" + lastFailError
       } else if (lastFailStatus === 401 || lastFailStatus === 403) {
-        testMessage = "密钥被上游拒绝：" + lastFailError
+        // 403 但上了 HTML 错误页 → 已经按上游边缘网关拦截记账，提示别误导成钥匙问题
+        testMessage = String(lastFailError).indexOf("边缘网关") >= 0
+          ? "上游边缘网关拦截了请求（节点已进冷却，会自动切其它节点）：" + lastFailError
+          : "密钥被上游拒绝：" + lastFailError
       } else if (!upstreamTried && bannedSkips > 0) {
         testMessage = "链路上的节点都在封禁中，暂时没有可用节点"
       } else if (!upstreamTried && coolingSkips > 0) {

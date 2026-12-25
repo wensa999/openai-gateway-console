@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS chain_nodes (
   fail_total INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NOT NULL DEFAULT '',
   banned_until TEXT NOT NULL DEFAULT '',
-  cooldown_until TEXT NOT NULL DEFAULT ''
+  cooldown_until TEXT NOT NULL DEFAULT '',
+  weight INTEGER NOT NULL DEFAULT 1,
+  req_count INTEGER NOT NULL DEFAULT 0,
+  last_used TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -55,12 +58,22 @@ CREATE TABLE IF NOT EXISTS settings (
   max_ban_sec INTEGER NOT NULL DEFAULT 600,
   cooldown_sec INTEGER NOT NULL DEFAULT 15,
   node_timeout_sec INTEGER NOT NULL DEFAULT 120,
-  max_attempts INTEGER NOT NULL DEFAULT 6,
+  max_attempts INTEGER NOT NULL DEFAULT 8,
   reset_on_success INTEGER NOT NULL DEFAULT 1,
   failover_enabled INTEGER NOT NULL DEFAULT 1,
   key_rotation INTEGER NOT NULL DEFAULT 1,
   stream_enabled INTEGER NOT NULL DEFAULT 1,
-  gateway_key TEXT NOT NULL DEFAULT ''
+  gateway_key TEXT NOT NULL DEFAULT '',
+  routing_mode TEXT NOT NULL DEFAULT 'health_rr',
+  request_budget_sec INTEGER NOT NULL DEFAULT 100,
+  retry_same_node INTEGER NOT NULL DEFAULT 1,
+  stream_idle_sec INTEGER NOT NULL DEFAULT 90
+);
+
+-- 跨请求轮询指针（routing_mode 的 round_robin / weighted 与密钥轮询共用）
+CREATE TABLE IF NOT EXISTS counters (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -89,3 +102,10 @@ INSERT OR IGNORE INTO settings (id) VALUES ('default');
 -- 老库升级（运行时 ensureSchema 会自动执行；手工初始化时重复执行报「列已存在」可忽略）
 -- ALTER TABLE chain_nodes ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT '';
 -- ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15;
+-- ALTER TABLE chain_nodes ADD COLUMN weight INTEGER NOT NULL DEFAULT 1;
+-- ALTER TABLE chain_nodes ADD COLUMN req_count INTEGER NOT NULL DEFAULT 0;
+-- ALTER TABLE chain_nodes ADD COLUMN last_used TEXT NOT NULL DEFAULT '';
+-- ALTER TABLE settings ADD COLUMN routing_mode TEXT NOT NULL DEFAULT 'health_rr';
+-- ALTER TABLE settings ADD COLUMN request_budget_sec INTEGER NOT NULL DEFAULT 100;
+-- ALTER TABLE settings ADD COLUMN retry_same_node INTEGER NOT NULL DEFAULT 1;
+-- ALTER TABLE settings ADD COLUMN stream_idle_sec INTEGER NOT NULL DEFAULT 90;
