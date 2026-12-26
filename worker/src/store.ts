@@ -113,6 +113,7 @@ export function mapOrigin(row: Record<string, unknown>): OriginRow {
     base_url: normalizeBase(row.base_url),
     headers,
     timeout_sec: Number(row.timeout_sec ?? 120) || 120,
+    auto_remove_exhausted: boolOf(row.auto_remove_exhausted),
     enabled: boolOf(row.enabled),
     sort: Number(row.sort ?? 0),
   }

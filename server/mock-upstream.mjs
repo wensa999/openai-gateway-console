@@ -50,6 +50,37 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (name === "quota") {
+      const fixture = req.headers.authorization
+      if (fixture === "Bearer fake-quota-stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" })
+        res.write(': heartbeat\r\n\r\ndata: {"error":{"code":"insuff')
+        setTimeout(() => res.end('icient_quota"}}\r\n\r\ndata: [DONE]\r\n\r\n'), 15)
+        return
+      }
+      if (fixture === "Bearer fake-quota-slow" || fixture === "Bearer fake-quota-empty") {
+        res.writeHead(429, { "content-type": "application/json" })
+        const answer = () => res.end(JSON.stringify({ error: { code: "insufficient_quota", message: "You exceeded your current quota" } }))
+        if (fixture === "Bearer fake-quota-slow") setTimeout(answer, 650)
+        else answer()
+        return
+      }
+      if (fixture === "Bearer fake-quota-zh") {
+        res.writeHead(403, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: { message: "用户额度不足，请充值" } }))
+        return
+      }
+      if (fixture === "Bearer fake-quota-rate") {
+        res.writeHead(429, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Too many requests" } }))
+        return
+      }
+      if (fixture === "Bearer fake-quota-message") {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(jsonOf("额度用尽，insufficient_quota"))
+        return
+      }
+    }
     if (name === "edge403" || name === "edge200") {
       res.writeHead(name === "edge200" ? 200 : 403, { "content-type": "text/html" })
       res.end(AZURE_403)

@@ -65,6 +65,7 @@ export interface OriginRow {
   base_url: string
   headers: Record<string, string>
   timeout_sec: number
+  auto_remove_exhausted: boolean
   enabled: boolean
   sort: number
 }

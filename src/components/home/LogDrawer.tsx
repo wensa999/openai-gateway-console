@@ -19,6 +19,9 @@ function detailError(detail: unknown): string {
   if (typeof detail === "string") return detail
   if (typeof detail !== "object") return ""
   const record = detail as Record<string, unknown>
+  if (Array.isArray(record.quotaEvents) && record.quotaEvents.length) {
+    return [...record.quotaEvents, record.error].filter(Boolean).join("；")
+  }
   if (typeof record.error === "string" && record.error) return record.error
   if (Array.isArray(record)) {
     const failed = record.find((item) => item && typeof item === "object" && "error" in item)
@@ -81,7 +84,7 @@ export function LogDrawer({ p }: LogDrawerProps) {
                     结果
                   </th>
                   <th className="px-2 py-2 font-mono text-xs font-normal uppercase tracking-widest text-muted-foreground">
-                    失败原因
+                    事件 / 失败原因
                   </th>
                 </tr>
               </thead>
@@ -110,7 +113,7 @@ export function LogDrawer({ p }: LogDrawerProps) {
                         </Badge>
                       </td>
                       <td className="max-w-[220px] px-2 py-2">
-                        <span className="line-clamp-2 break-all font-mono text-xs text-muted-foreground">
+                        <span title={reason} className="line-clamp-2 break-all font-mono text-xs text-muted-foreground">
                           {reason || "—"}
                         </span>
                       </td>

@@ -14,6 +14,7 @@ import {
   run,
 } from "./store"
 import type { ChainRow, Env, KeyRow, NodeRow, OriginRow, Settings } from "./types"
+import { handleQuota, inspectFirstEvent } from "./quota"
 import {
   CORS_HEADERS,
   clip,
@@ -387,6 +388,7 @@ interface LogDetail {
   keyAttempts: number
   skippedNoVision: number
   okKey: Record<string, unknown> | null
+  quotaEvents?: string[]
   nodes: Array<Record<string, unknown>>
 }
 
@@ -480,6 +482,7 @@ export async function handleGateway(
     let okKeyInfo: Record<string, unknown> | null = null
     let okNodeLabel = ""
     let firstDispatchMs = 0
+    const quotaEvents: string[] = []
     const triedNodes: Array<Record<string, unknown>> = []
 
     let successResponse: Response | null = null
@@ -600,7 +603,11 @@ export async function handleGateway(
             statusCode = response.status
             contentType = response.headers.get("content-type") || ""
             const isSseSuccess = response.ok && wantStream && contentType.toLowerCase().includes("text/event-stream")
-            if (isSseSuccess) {
+            if (isSseSuccess && response.body && origin.auto_remove_exhausted) {
+              const first = await inspectFirstEvent(response.body)
+              sseBody = first.body
+              respText = first.error
+            } else if (isSseSuccess) {
               sseBody = response.body
             } else {
               respText = await response.text()
@@ -615,6 +622,18 @@ export async function handleGateway(
           attempts++
           keysTriedThisNode++
 
+          const quota = !netErr && !sseBody && origin.auto_remove_exhausted
+            ? await handleQuota(env, origin, keyRec, statusCode, respText, contentType) : null
+          if (quota) {
+            nodeLastReason = lastErr = quota.message
+            lastStatus = statusCode === 200 ? 402 : statusCode
+            sawNon429Failure = true
+            quotaEvents.push(`${originName} · ${maskKey(keyRec.key)}：${quota.message}`)
+            nodeKeyTries.push({ keyId: keyRec.id, masked: maskKey(keyRec.key), index: poolIndex,
+              ok: false, status: statusCode, elapsedMs: keyMs, error: quota.message })
+            // 只跳过当前密钥，不重试同一把，也不把额度问题算作节点故障。
+            break
+          }
           const kind = classifyFailure(statusCode, netErr, respText, contentType)
           if (kind === "none") {
             // 数据库统计不能阻塞 SSE 首字，也不能让已经成功的付费调用变成 500。
@@ -753,6 +772,7 @@ export async function handleGateway(
       keyAttempts: attempts,
       skippedNoVision,
       okKey: okKeyInfo,
+      ...(quotaEvents.length ? { quotaEvents } : {}),
       nodes: triedNodes,
     }
     ctx.waitUntil(writeLog(env, chain ? chain.id : "", attempts, totalMs, okFlag, detail))
@@ -1016,6 +1036,14 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
         attempts++
         keysTriedThisNode++
 
+        const quota = !netErr && origin.auto_remove_exhausted
+          ? await handleQuota(env, origin, keyRec, statusCode, respText, contentType) : null
+        if (quota) {
+          nodeLastReason = quota.message
+          jumps.push({ node: nodeModel, nodeId: node.id, origin: originName, keyIndex: poolIndex,
+            ok: false, status: statusCode, elapsedMs: hopMs, skipped: false, error: quota.message })
+          continue
+        }
         const kind = classifyFailure(statusCode, netErr, respText, contentType)
         if (kind === "none") {
           let hopContent = ""
@@ -1117,7 +1145,9 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
     }
     let testMessage = ""
     if (!okFlag) {
-      if (skippedNoVision > 0 && !upstreamTried) {
+      if (lastFailError.startsWith("额度用尽")) {
+        testMessage = lastFailError
+      } else if (skippedNoVision > 0 && !upstreamTried) {
         testMessage = "请求带图片，但链路里没有标记「支持图片」的节点"
       } else if (
         lastFailStatus >= 400 &&
@@ -1161,6 +1191,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
 
 // ---------------- 测活 ----------------
 interface ProbeKeyResult {
+  removed: boolean
   keyId: string
   masked: string
   ok: boolean
@@ -1208,6 +1239,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
       const t0 = nowMs()
       let statusCode = 0
       let errText = ""
+      let removed = false
       const keyModels: string[] = []
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutSec * 1000)
@@ -1236,7 +1268,10 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
           }
         }
         const type = res.headers.get("content-type") || ""
-        if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
+        const quota = await handleQuota(env, origin, keyRec, statusCode, raw, type)
+        removed = quota?.removed ?? false
+        if (quota) errText = quota.message
+        else if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {
@@ -1254,6 +1289,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
         failedCount++
       }
       keyResults.push({
+        removed,
         keyId: keyRec.id,
         masked: maskKey(keyRec.key),
         ok: keyOk,
@@ -1328,6 +1364,7 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
       const t0 = nowMs()
       let statusCode = 0
       let errText = ""
+      let removed = false
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutSec * 1000)
       try {
@@ -1340,7 +1377,10 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
         statusCode = res.status
         const raw = await res.text()
         const type = res.headers.get("content-type") || ""
-        if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
+        const quota = await handleQuota(env, origin, keyRec, statusCode, raw, type)
+        removed = quota?.removed ?? false
+        if (quota) errText = quota.message
+        else if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {
@@ -1357,6 +1397,7 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
         failedCount++
       }
       keyResults.push({
+        removed,
         keyId: keyRec.id,
         masked: maskKey(keyRec.key),
         ok: keyOk,

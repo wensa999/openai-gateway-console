@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS origins (
   base_url TEXT NOT NULL DEFAULT '',
   headers TEXT NOT NULL DEFAULT '{}',
   timeout_sec INTEGER NOT NULL DEFAULT 120,
+  auto_remove_exhausted INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0
 );
@@ -112,3 +113,4 @@ INSERT OR IGNORE INTO settings (id) VALUES ('default');
 -- ALTER TABLE settings ADD COLUMN request_budget_sec INTEGER NOT NULL DEFAULT 100;
 -- ALTER TABLE settings ADD COLUMN retry_same_node INTEGER NOT NULL DEFAULT 1;
 -- ALTER TABLE settings ADD COLUMN stream_idle_sec INTEGER NOT NULL DEFAULT 90;
+-- ALTER TABLE origins ADD COLUMN auto_remove_exhausted INTEGER NOT NULL DEFAULT 0;

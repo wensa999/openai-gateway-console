@@ -31,6 +31,7 @@ onBootstrap(function (e) {
       addField({ name: 'base_url', type: 'text', required: true, max: 500 })
       addField({ name: 'headers', type: 'json' })
       addField({ name: 'timeout_sec', type: 'number' })
+      addField({ name: 'auto_remove_exhausted', type: 'bool' })
       addField({ name: 'enabled', type: 'bool' })
       addField({ name: 'sort', type: 'number' })
       addField({ name: "created", type: "autodate", onCreate: true })
@@ -51,6 +52,7 @@ onBootstrap(function (e) {
           { name: 'timeout_sec', type: 'number' },
           { name: 'enabled', type: 'bool' },
           { name: 'sort', type: 'number' },
+          { name: 'auto_remove_exhausted', type: 'bool' },
           { name: "created", type: "autodate", onCreate: true },
           { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
         ],
@@ -72,6 +74,7 @@ routerAdd("GET", "/api/gw_origins", function (e) {
       name: "gw_origins",
       listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null,
       fields: [
+          { name: 'auto_remove_exhausted', type: 'bool' },
           { name: 'name', type: 'text', required: true, max: 80 },
           { name: 'base_url', type: 'text', required: true, max: 500 },
           { name: 'headers', type: 'json' },
@@ -134,6 +137,7 @@ routerAdd("POST", "/api/gw_origins", function (e) {
       name: "gw_origins",
       listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null,
       fields: [
+          { name: 'auto_remove_exhausted', type: 'bool' },
           { name: 'name', type: 'text', required: true, max: 80 },
           { name: 'base_url', type: 'text', required: true, max: 500 },
           { name: 'headers', type: 'json' },
@@ -155,6 +159,7 @@ routerAdd("POST", "/api/gw_origins", function (e) {
     rec.set("base_url", body.base_url === undefined || body.base_url === null ? "" : String(body.base_url))
     rec.set("headers", body.headers)
     rec.set("timeout_sec", (body.timeout_sec === undefined || body.timeout_sec === null) ? 0 : Number(body.timeout_sec))
+    rec.set("auto_remove_exhausted", body.auto_remove_exhausted === true)
     rec.set("enabled", !!body.enabled)
     rec.set("sort", (body.sort === undefined || body.sort === null) ? 0 : Number(body.sort))
     $app.save(rec)
@@ -178,6 +183,7 @@ routerAdd("PATCH", "/api/gw_origins/{id}", function (e) {
     if ("base_url" in body) rec.set("base_url", body.base_url === undefined || body.base_url === null ? "" : String(body.base_url))
     if ("headers" in body) rec.set("headers", body.headers)
     if ("timeout_sec" in body) rec.set("timeout_sec", (body.timeout_sec === undefined || body.timeout_sec === null) ? 0 : Number(body.timeout_sec))
+    if ("auto_remove_exhausted" in body) rec.set("auto_remove_exhausted", body.auto_remove_exhausted === true)
     if ("enabled" in body) rec.set("enabled", !!body.enabled)
     if ("sort" in body) rec.set("sort", (body.sort === undefined || body.sort === null) ? 0 : Number(body.sort))
     $app.save(rec)

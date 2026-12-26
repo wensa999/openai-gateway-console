@@ -49,6 +49,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
   const [originName, setOriginName] = useState(editing?.name || "")
   const [baseUrl, setBaseUrl] = useState(editing?.base_url || "https://api.openai.com/v1")
   const [timeoutSec, setTimeoutSec] = useState(String(editing?.timeout_sec || 30))
+  const [autoRemove, setAutoRemove] = useState(editing?.auto_remove_exhausted === true)
   const [headersText, setHeadersText] = useState(headersToText(editing?.headers))
   const [bulkKeys, setBulkKeys] = useState("")
   const [appendKeys, setAppendKeys] = useState("")
@@ -65,6 +66,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
     setOriginName("")
     setBaseUrl("https://api.openai.com/v1")
     setTimeoutSec("30")
+    setAutoRemove(false)
     setHeadersText("")
     setBulkKeys("")
     setAppendKeys("")
@@ -88,6 +90,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
         name: originName.trim(),
         base_url: baseUrl.trim(),
         timeout_sec: Number(timeoutSec) || 30,
+        auto_remove_exhausted: autoRemove,
         headers,
       })
     } else {
@@ -95,6 +98,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
         name: originName.trim(),
         base_url: baseUrl.trim(),
         timeout_sec: Number(timeoutSec) || 30,
+        auto_remove_exhausted: autoRemove,
         headers,
       })
       if (created && bulkKeys.trim()) {
@@ -192,6 +196,20 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
                 className="font-mono text-xs"
               />
             </div>
+          </div>
+
+          <div className={cn("rounded-lg border p-3", autoRemove ? "border-warning/40 bg-warning/5" : "border-border bg-muted/50")}>
+            <button type="button" role="switch" aria-checked={autoRemove} aria-describedby="quota-hint"
+              disabled={submitting} onClick={() => setAutoRemove(!autoRemove)}
+              className="flex w-full items-center justify-between gap-3 text-left text-sm font-medium">
+              额度用尽自动移除密钥
+              <span aria-hidden="true" className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors", autoRemove ? "bg-primary" : "bg-muted-foreground/40")}>
+                <span className={cn("absolute top-0.5 size-4 rounded-full bg-white transition-all", autoRemove ? "left-[18px]" : "left-0.5")} />
+              </span>
+            </button>
+            <p id="quota-hint" className={cn("mt-1.5 text-xs leading-relaxed", autoRemove ? "text-warning" : "text-muted-foreground")}>
+              保存后生效。调用或测活时，上游明确提示额度耗尽或余额不足，才会永久删除对应密钥。临时限流、超时不删除。
+            </p>
           </div>
 
           {isEdit ? (

@@ -8,6 +8,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     base_url TEXT NOT NULL DEFAULT '',
     headers TEXT NOT NULL DEFAULT '{}',
     timeout_sec INTEGER NOT NULL DEFAULT 120,
+    auto_remove_exhausted INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     sort INTEGER NOT NULL DEFAULT 0
   )`,
@@ -96,9 +97,10 @@ const SCHEMA_STATEMENTS: readonly string[] = [
 let schemaReady: Promise<void> | null = null
 
 // 结构或清理逻辑变更时递增。已升级的库，每个新 isolate 只需一次版本查询。
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 const COLUMN_PATCHES = [
+  "ALTER TABLE origins ADD COLUMN auto_remove_exhausted INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE chain_nodes ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15",
   "ALTER TABLE chain_nodes ADD COLUMN weight INTEGER NOT NULL DEFAULT 1",
@@ -176,18 +178,20 @@ async function dedupeChainNodes(env: Env): Promise<void> {
 
 async function migrate(env: Env): Promise<void> {
   const db = env.DB
+  let previous = 0
   try {
-    if (await db.prepare("SELECT 1 FROM gw_migrations WHERE version = ?").bind(SCHEMA_VERSION).first()) return
+    previous = Number(await db.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM gw_migrations").first("version"))
+    if (previous >= SCHEMA_VERSION) return
   } catch (err) {
     if (!/no such table: (main\.)?gw_migrations/i.test(String(err))) throw err
   }
+  const tables = ["chain_nodes", "settings", "origins"]
   const results = await db.batch<{ name: string }>([
     ...SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)),
-    db.prepare("PRAGMA table_info(chain_nodes)"),
-    db.prepare("PRAGMA table_info(settings)"),
+    ...tables.map((table) => db.prepare(`PRAGMA table_info(${table})`)),
   ])
   const columns = new Set<string>()
-  for (const [i, table] of ["chain_nodes", "settings"].entries()) {
+  for (const [i, table] of tables.entries()) {
     for (const col of results[SCHEMA_STATEMENTS.length + i].results) columns.add(`${table}.${col.name}`)
   }
   for (const sql of COLUMN_PATCHES) {
@@ -200,7 +204,7 @@ async function migrate(env: Env): Promise<void> {
       if (!/duplicate column name/i.test(String(err))) throw err
     }
   }
-  await dedupeChainNodes(env)
+  if (previous < 1) await dedupeChainNodes(env)
   await db.prepare("INSERT OR IGNORE INTO gw_migrations (version) VALUES (?)").bind(SCHEMA_VERSION).run()
 }
 

@@ -282,14 +282,14 @@ export function ChainPanel({ p }: ChainPanelProps) {
                                         : "bg-destructive/10 text-destructive",
                                     )}
                                   >
-                                    {item.ok ? "通" : "败"}
+                                    {item.removed ? "已移除" : item.ok ? "通" : "败"}
                                   </span>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-2">
                                   <span className="font-mono text-xs text-muted-foreground">
                                     {item.status ? `HTTP ${item.status}` : "无响应"} · {item.elapsedMs}ms
                                   </span>
-                                  {!item.ok ? (
+                                  {!item.ok && !item.removed ? (
                                     <button
                                       type="button"
                                       className="font-mono text-xs text-destructive underline-offset-2 hover:underline"

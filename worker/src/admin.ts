@@ -28,7 +28,7 @@ const JSON_FIELDS: Record<string, string[]> = {
 }
 
 const BOOL_FIELDS: Record<string, string[]> = {
-  gw_origins: ["enabled"],
+  gw_origins: ["enabled", "auto_remove_exhausted"],
   gw_keys: ["enabled"],
   gw_chains: ["enabled"],
   gw_chain_nodes: ["enabled", "vision"],
@@ -58,7 +58,7 @@ const TABLES: Record<string, { table: string; order: string }> = {
 }
 
 const FIELD_WHITELIST: Record<string, string[]> = {
-  gw_origins: ["name", "base_url", "headers", "timeout_sec", "enabled", "sort"],
+  gw_origins: ["name", "base_url", "headers", "timeout_sec", "enabled", "sort", "auto_remove_exhausted"],
   gw_keys: ["origin", "key", "label", "enabled", "req_count", "fail_count", "last_used"],
   gw_chains: ["name", "alias", "sort", "enabled"],
   gw_chain_nodes: [
@@ -107,6 +107,7 @@ function normalizeValue(field: string, value: unknown, name: string): unknown {
     }
     return "{}"
   }
+  if (field === "auto_remove_exhausted") return value === true ? 1 : 0
   if ((BOOL_FIELDS[name] || []).includes(field)) return value ? 1 : 0
   if ((INT_FIELDS[name] || []).includes(field)) return Number(value) || 0
   return value === undefined || value === null ? "" : String(value)
@@ -155,6 +156,7 @@ export async function getState(
         base_url: o.base_url,
         enabled: o.enabled,
         timeout_sec: o.timeout_sec,
+        auto_remove_exhausted: o.auto_remove_exhausted,
         keyCount: list.length,
         enabledKeyCount: enabledList.length,
         nodeCount: originNodeCountMap[o.id] || 0,
@@ -300,6 +302,7 @@ export async function exportConfig(env: Env): Promise<Response> {
         base_url: o.base_url,
         headers: o.headers,
         timeout_sec: o.timeout_sec,
+        auto_remove_exhausted: o.auto_remove_exhausted,
         enabled: o.enabled,
         sort: o.sort,
         keys: keys
@@ -405,7 +408,7 @@ export async function importConfig(request: Request, env: Env): Promise<Response
       const id = newId()
       nameToId.set(o.name, id)
       queue(
-        "INSERT INTO origins (id, name, base_url, headers, timeout_sec, enabled, sort) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO origins (id, name, base_url, headers, timeout_sec, enabled, sort, auto_remove_exhausted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         String(o.name || "上游"),
         String(o.base_url || ""),
@@ -413,6 +416,7 @@ export async function importConfig(request: Request, env: Env): Promise<Response
         Number(o.timeout_sec) || 30,
         o.enabled === false ? 0 : 1,
         Number(o.sort ?? i),
+        o.auto_remove_exhausted === true ? 1 : 0,
       )
       for (const k of o.keys) {
         if (typeof k?.key !== "string" || !k.key.trim()) return fail(400, "上游密钥格式错误")

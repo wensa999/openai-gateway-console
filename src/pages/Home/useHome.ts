@@ -9,6 +9,7 @@ export type OriginRow = {
   base_url: string
   headers: Record<string, string> | null
   timeout_sec: number
+  auto_remove_exhausted: boolean
   enabled: boolean
   sort: number
 }
@@ -122,6 +123,7 @@ export type TestJump = {
 }
 
 export type ProbeKeyResult = {
+  removed?: boolean
   keyId: string
   masked: string
   ok: boolean
@@ -606,6 +608,7 @@ export function useHome(initial: Dashboard | null) {
       name: string
       base_url: string
       timeout_sec: number
+      auto_remove_exhausted: boolean
       headers?: Record<string, string>
     }) => {
       try {
@@ -615,6 +618,7 @@ export function useHome(initial: Dashboard | null) {
             name: payload.name,
             base_url: payload.base_url,
             timeout_sec: payload.timeout_sec,
+            auto_remove_exhausted: payload.auto_remove_exhausted,
             enabled: true,
             sort: origins.length,
             headers: payload.headers || {},
@@ -639,6 +643,7 @@ export function useHome(initial: Dashboard | null) {
         name: string
         base_url: string
         timeout_sec: number
+        auto_remove_exhausted: boolean
         headers: Record<string, string>
       },
     ) => {
@@ -916,7 +921,8 @@ export function useHome(initial: Dashboard | null) {
         } else {
           flash(
             result.ok ? "ok" : "error",
-            `测活完成：${summary.total} 把钥匙 · ${summary.ok} 通 ${summary.failed} 败`,
+            `测活完成：${summary.probed} 把密钥 · ${summary.ok} 通 ${summary.failed} 败` +
+              (keys.some((k) => k.removed) ? ` · 已移除 ${keys.filter((k) => k.removed).length} 把耗尽密钥` : ""),
           )
         }
       } catch (err) {
@@ -951,7 +957,7 @@ export function useHome(initial: Dashboard | null) {
             result.ok ? "ok" : "error",
             `${result.model}：${summary.ok} 通 ${summary.failed} 败${summary.fastestMs ? ` · 最快 ${summary.fastestMs}ms` : ""}${
               result.banCleared ? " · 已解除封禁" : ""
-            }`,
+            }` + (keys.some((k) => k.removed) ? ` · 已移除 ${keys.filter((k) => k.removed).length} 把耗尽密钥` : ""),
           )
         }
       } catch (err) {

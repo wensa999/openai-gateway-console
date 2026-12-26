@@ -14,6 +14,7 @@
 
 - 与前端**完全兼容**：保留 `/__pb` 前缀、全部 `/api/gw/*` 管理接口与集合接口，页面代码一行不用改。
 - **密钥轮询**：按入池顺序与 D1 原子计数器轮换；管理台展示下一把。HTML 入口错误直接切换节点，避免反复请求同一入口。
+- **额度清理**：`origins.auto_remove_exhausted`（迁移版本 2，默认 `0`）。管理接口 `PATCH /api/gw_origins/{id}` 接受布尔值 `true` / `false`。只有开启时才对明确的额度错误执行有条件删除，语句中复查上游开关、地址、密钥原值、启用状态。`server/pb_hooks/quota.cjs` 是两套后端共用的判定规则，构建 Worker 时需要保留该文件。正常限流不删，网关日志的 `quotaEvents` 只记录掩码和处理结果。
 - **密钥复制**：`POST /api/gw/keys/{id}/copy` 校验管理口令，浏览器跨域请求被拒绝。只返回所选密钥，响应 `private, no-store`。列表与普通 CRUD 响应不含上游密钥明文，导出配置包含明文。
 - **首屏**：`GET /api/gw/dashboard` 合并配置和实时状态；`?live=1&chain_id=…` 只取动态信息。`gw_migrations` 标记成功升级的版本，避免每个新实例重复迁移。
 - **故障转移**：按链路节点顺序逐跳尝试，`max_attempts` 封顶。

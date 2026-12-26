@@ -477,6 +477,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     var allFaultsAreRateLimit = true   // 直到出现一次非 429 的故障才置 false
     var startedAt = nowMs()
     var okFlag = false
+    var quotaEvents = []
     var outParsed = null
     var outRaw = ""
     var outSse = false
@@ -571,6 +572,16 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         attempts++
         keysTriedThisNode++
 
+        var quota = !netErr && origin.get("auto_remove_exhausted") === true &&
+          require(__hooks + "/quota-pb.cjs").check($app, origin, keyRec, statusCode, respText)
+        if (quota) {
+          nodeLastReason = lastErr = quota.message
+          lastStatus = nodeLastStatus = 402
+          allFaultsAreRateLimit = false
+          quotaEvents.push(originName + " · " + maskKey(keyVal) + "：" + quota.message)
+          nodeKeyTries.push({ keyId: String(keyRec.id), masked: maskKey(keyVal), index: poolIndex, ok: false, status: statusCode, elapsedMs: keyMs, error: quota.message })
+          continue
+        }
         var htmlPage = !netErr && looksLikeHtml(respText)
         if (!netErr && !htmlPage && statusCode >= 200 && statusCode < 300) {
           // 成功的这把：req_count +1、fail_count 归零
@@ -685,6 +696,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         keyAttempts: attempts,
         skippedNoVision: skippedNoVision,
         okKey: okKeyInfo,
+        quotaEvents: quotaEvents,
         nodes: triedNodes,
       })))
       $app.save(logRec)
@@ -909,6 +921,7 @@ routerAdd("GET", "/api/gw/state", function (e) {
         base_url: rec.get("base_url"),
         enabled: rec.get("enabled") !== false,
         timeout_sec: Number(rec.get("timeout_sec")) || 30,
+        auto_remove_exhausted: rec.get("auto_remove_exhausted") === true,
         keyCount: list.length,
         enabledKeyCount: enabledList.length,
         nodeCount: originNodeCountMap[oid2] || 0,
@@ -1201,6 +1214,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
       var statusCode = 0
       var errText = ""
       var keyModels = []
+      var quota = null
       try {
         var res = $http.send({ url: baseUrl + "/models", method: "GET", headers: headers, timeout: timeoutSec })
         statusCode = Number(res.statusCode) || 0
@@ -1222,7 +1236,9 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
             if (mid) keyModels.push(mid)
           }
         }
-        if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
+        if (origin.get("auto_remove_exhausted") === true) quota = require(__hooks + "/quota-pb.cjs").check($app, origin, keyRec, statusCode, String(res.raw || ""))
+        if (quota) errText = quota.message
+        else if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
           var bodyText = ""
           try { bodyText = String(res.raw || "") } catch (_) {}
           errText = "HTTP " + statusCode + " " + clip(errMsgOf(bodyText), 160)
@@ -1253,6 +1269,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
         status: statusCode,
         elapsedMs: elapsedMs,
         error: keyOk ? "" : errText || ("HTTP " + statusCode),
+        removed: !!(quota && quota.removed),
       })
     }
 
@@ -1400,6 +1417,7 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
       var t0 = nowMs()
       var statusCode = 0
       var errText = ""
+      var quota = null
       try {
         var res = $http.send({
           url: baseUrl + "/chat/completions",
@@ -1409,7 +1427,9 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
           timeout: timeoutSec,
         })
         statusCode = Number(res.statusCode) || 0
-        if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
+        if (origin.get("auto_remove_exhausted") === true) quota = require(__hooks + "/quota-pb.cjs").check($app, origin, keyRec, statusCode, String(res.raw || ""))
+        if (quota) errText = quota.message
+        else if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
           var bodyText = ""
           try { bodyText = String(res.raw || "") } catch (_) {}
           errText = "HTTP " + statusCode + " " + clip(errMsgOf(bodyText), 160)
@@ -1438,6 +1458,7 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
         status: statusCode,
         elapsedMs: elapsedMs,
         error: keyOk ? "" : errText || ("HTTP " + statusCode),
+        removed: !!(quota && quota.removed),
       })
     }
 
@@ -1982,6 +2003,14 @@ routerAdd("POST", "/api/gw/test", function (e) {
         attempts++
         keysTriedThisNode++
 
+        var quota = !netErr && origin.get("auto_remove_exhausted") === true &&
+          require(__hooks + "/quota-pb.cjs").check($app, origin, keyRec, statusCode, respText)
+        if (quota) {
+          nodeLastReason = quota.message
+          jumps.push({ node: nodeModel, nodeId: String(node.id), origin: originName, keyIndex: poolIndex,
+            ok: false, status: statusCode, elapsedMs: hopMs, skipped: false, error: quota.message })
+          continue
+        }
         var htmlPage = !netErr && looksLikeHtml(respText)
         var hopOk = !netErr && !htmlPage && statusCode >= 200 && statusCode < 300
         if (hopOk) {
@@ -2110,7 +2139,9 @@ routerAdd("POST", "/api/gw/test", function (e) {
     }
     var testMessage = ""
     if (!okFlag) {
-      if (skippedNoVision > 0 && !upstreamTried) {
+      if (lastFailError.indexOf("额度用尽") === 0) {
+        testMessage = lastFailError
+      } else if (skippedNoVision > 0 && !upstreamTried) {
         testMessage = "请求带图片，但链路里没有标记「支持图片」的节点"
       } else if (lastFailStatus >= 400 && lastFailStatus < 500 && lastFailStatus !== 401 && lastFailStatus !== 403 && lastFailStatus !== 429 && lastFailStatus !== 408) {
         testMessage = "上游拒绝了这次请求：" + lastFailError
@@ -2213,6 +2244,7 @@ routerAdd("GET", "/api/gw/export", function (e) {
         base_url: o.get("base_url"),
         headers: o.get("headers") || {},
         timeout_sec: Number(o.get("timeout_sec")) || 30,
+        auto_remove_exhausted: o.get("auto_remove_exhausted") === true,
         enabled: o.get("enabled") !== false,
         sort: Number(o.get("sort")) || 0,
         keys: oKeys,
@@ -2305,6 +2337,7 @@ routerAdd("POST", "/api/gw/import", function (e) {
       orec.set("base_url", String(o.base_url || ""))
       orec.set("headers", o.headers || {})
       orec.set("timeout_sec", Number(o.timeout_sec) || 30)
+      orec.set("auto_remove_exhausted", o.auto_remove_exhausted === true)
       orec.set("enabled", o.enabled !== false)
       orec.set("sort", Number(o.sort) || i)
       $app.save(orec)
