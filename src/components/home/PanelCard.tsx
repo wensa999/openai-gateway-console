@@ -15,12 +15,15 @@ type PanelCardProps = {
 export function PanelCard({ eyebrow, title, aside, children, className }: PanelCardProps) {
   const Icon = icons[eyebrow]
   return (
-    <section className={cn("surface", className)} aria-label={title} id={eyebrow.toLowerCase()}>
-      <header className="flex min-h-[60px] flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-3 sm:px-4">
-        <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight">
-          <Icon className="size-[18px] text-primary" strokeWidth={2.2} />{title}
+    <section className={cn("surface panel-card", className)} aria-label={title} id={eyebrow.toLowerCase()}>
+      <header className="flex min-h-[60px] flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-3 pl-4 sm:px-4 sm:pl-5">
+        <h2 className="flex items-center gap-2.5 font-display text-[17px] font-semibold tracking-[0.08em]">
+          <span className="grid size-7 shrink-0 place-items-center rounded-[4px] border border-primary/20 bg-primary/[0.07] text-primary">
+            <Icon className="size-4" strokeWidth={1.8} />
+          </span>
+          {title}
         </h2>
-        {aside && <div className="flex items-center gap-2">{aside}</div>}
+        {aside && <div className="flex flex-wrap items-center gap-2">{aside}</div>}
       </header>
       <div className="panel-body">{children}</div>
     </section>

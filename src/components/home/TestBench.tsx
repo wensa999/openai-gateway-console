@@ -15,9 +15,12 @@ export function TestBench({ p }: TestBenchProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   return (
-    <section id="test" className="surface">
-      <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <h2 className="flex items-center gap-2 text-base font-semibold"><Send className="size-[18px] text-primary" />测试台</h2>
+    <section id="test" className="surface panel-card">
+      <header className="flex min-h-[60px] flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:pl-5">
+        <h2 className="flex items-center gap-2.5 font-display text-[17px] font-semibold tracking-[0.08em]">
+          <span className="grid size-7 shrink-0 place-items-center rounded-[4px] border border-primary/20 bg-primary/[0.07] text-primary"><Send className="size-4" strokeWidth={1.8} /></span>
+          测试台
+        </h2>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             type="button"

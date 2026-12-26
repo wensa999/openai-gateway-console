@@ -21,12 +21,12 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
     try { localStorage.setItem("gw_theme", dark ? "light" : "dark") } catch { /* 仅对本页生效 */ }
   }
   return (
-    <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-lg">
+    <header className="command-bar sticky top-0 z-30 border-b border-border backdrop-blur-xl">
       <div className="shell flex h-[64px] items-center gap-2 sm:gap-4">
-        <a className="flex shrink-0 items-center gap-2.5" href="#top" aria-label="Relay 网关控制台首页">
-          <img src="/favicon.svg" alt="" className="size-8 sm:size-9" />
-          <span className="text-xl font-bold tracking-tight">Relay</span>
-          <span className="ml-1 hidden border-l border-border pl-3 text-sm font-medium text-muted-foreground sm:block">网关控制台</span>
+        <a className="flex min-w-0 shrink-0 items-center gap-2.5" href="#top" aria-label="墨驿 Relay 网关控制台首页">
+          <img src="/favicon.svg?v=ink-1" alt="" className="size-8 shrink-0 sm:size-9" />
+          <span className="font-calligraphy text-[22px] font-bold leading-none tracking-[0.12em] sm:text-[24px]">墨驿</span>
+          <span className="hidden border-l border-border pl-3 text-xs font-medium tracking-[0.08em] text-muted-foreground sm:block">Relay · 网关控制台</span>
         </a>
         <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
           <button className="toolbar-action" title="请求日志" aria-label="请求日志" onClick={() => p.setLogOpen(true)}>
@@ -58,7 +58,7 @@ export function GatewayCommandBar({ p }: GatewayCommandBarProps) {
           try { await p.importConfig(await file.text()) } catch { p.flash("error", "文件读取失败") }
         }} />
       </div>
-      <nav className="shell flex items-center justify-between gap-2 overflow-x-auto pb-2 text-xs font-medium sm:hidden" aria-label="移动端导航">
+      <nav className="shell flex items-center justify-between gap-2 overflow-x-auto pb-2 text-xs font-medium tracking-[0.08em] sm:hidden" aria-label="移动端导航">
         <a href="#upstream">上游</a><a href="#chain">调用链</a><a href="#live">状态</a><a href="#gateway">设置</a><a href="#test">测试台</a>
         <button className="text-primary" onClick={() => setConnectOpen(true)}>接入示例</button>
       </nav>
