@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Activity, Boxes, Pencil, Plus, Search, Trash2 } from "lucide-react"
+import { Activity, Boxes, ChevronDown, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { CopyUpstreamKey } from "@/components/home/CopyUpstreamKey"
 
 import { PanelCard } from "@/components/home/PanelCard"
@@ -48,9 +48,12 @@ function Toggle({
   )
 }
 
+const KEY_PREVIEW_COUNT = 5
+
 export function OriginsPanel({ p }: OriginsPanelProps) {
   const [open, setOpen] = useState(true)
   const [probeOpenId, setProbeOpenId] = useState("")
+  const [keyExpanded, setKeyExpanded] = useState<Record<string, boolean>>({})
   const [search, setSearch] = useState("")
   const keyword = search.trim().toLowerCase()
   const filtered = p.origins.filter((row) => `${row.name} ${row.base_url}`.toLowerCase().includes(keyword))
@@ -108,6 +111,8 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                 ? live.nodeCount
                 : p.nodes.filter((row) => row.originId === originRow.id).length
             const probe = p.probeResults[originRow.id]
+            const keysExpanded = keyExpanded[originRow.id] ?? originKeys.length <= KEY_PREVIEW_COUNT
+            const keyListId = `origin-keys-${originRow.id}`
             const lampState = !originRow.enabled
               ? "off"
               : enabledKeys.length === 0
@@ -302,60 +307,84 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                   </div>
                 ) : null}
 
-                <div className={cn("mt-2 space-y-1", !originRow.enabled && "opacity-50")}>
-                  {!originRow.enabled ? (
-                    <p className="rounded-sm border border-dashed border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground">
-                      上游已停用，下面这些密钥不参与调度（各自开关保持原样，恢复上游后照常生效）
-                    </p>
-                  ) : null}
-                  {originKeys.length === 0 ? (
-                    <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
-                      暂无密钥 · 点击「编辑」追加密钥
-                    </p>
-                  ) : (
-                    originKeys.map((keyRow) => (
-                      <div
-                        key={keyRow.id}
-                        className={cn(
-                          "flex flex-wrap items-center justify-between gap-1 rounded-sm border border-transparent px-2 py-1",
-                          keyRow.id === cursorKey?.id ? "bg-primary/[0.06]" : "bg-muted",
-                        )}
+                {!originRow.enabled ? (
+                  <p className="mt-2 rounded-sm border border-dashed border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground">
+                    上游已停用，下面这些密钥不参与调度（各自开关保持原样，恢复上游后照常生效）
+                  </p>
+                ) : null}
+                {originKeys.length === 0 ? (
+                  <p className="mt-2 rounded-sm border border-dashed border-border bg-background px-2 py-2 text-center font-mono text-xs text-muted-foreground">
+                    暂无密钥 · 点击「编辑」追加密钥
+                  </p>
+                ) : (
+                  <div className="mt-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">
+                        密钥池 · {enabledKeys.length}/{originKeys.length} 启用
+                      </span>
+                      <button
+                        type="button"
+                        aria-expanded={keysExpanded}
+                        aria-controls={keyListId}
+                        onClick={() => setKeyExpanded((prev) => ({ ...prev, [originRow.id]: !keysExpanded }))}
+                        className="inline-flex items-center gap-1 rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
                       >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
-                          <CopyUpstreamKey row={keyRow} flash={p.flash} />
-                          {enabledKeys.length > 1 && keyRow.id === cursorKey?.id ? (
-                            <span className="shrink-0 rounded-md bg-primary/10 px-1.5 text-xs text-primary">
-                              下一把
-                            </span>
-                          ) : null}
-                          {keyRow.fail_count > 0 ? (
-                            <span className="shrink-0 font-mono text-xs text-destructive">
-                              失败 {keyRow.fail_count}
-                            </span>
-                          ) : null}
+                        {keysExpanded ? "收起" : `展开 ${originKeys.length} 把`}
+                        <ChevronDown
+                          className={cn("h-3.5 w-3.5 transition-transform", keysExpanded && "rotate-180")}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                    <div
+                      id={keyListId}
+                      hidden={!keysExpanded}
+                      className={cn("mt-1.5 space-y-1", !originRow.enabled && "opacity-50")}
+                    >
+                      {originKeys.map((keyRow) => (
+                        <div
+                          key={keyRow.id}
+                          className={cn(
+                            "flex flex-wrap items-center justify-between gap-1 rounded-sm border border-transparent px-2 py-1",
+                            keyRow.id === cursorKey?.id ? "bg-primary/[0.06]" : "bg-muted",
+                          )}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
+                            <CopyUpstreamKey row={keyRow} flash={p.flash} />
+                            {enabledKeys.length > 1 && keyRow.id === cursorKey?.id ? (
+                              <span className="shrink-0 rounded-md bg-primary/10 px-1.5 text-xs text-primary">
+                                下一把
+                              </span>
+                            ) : null}
+                            {keyRow.fail_count > 0 ? (
+                              <span className="shrink-0 font-mono text-xs text-destructive">
+                                失败 {keyRow.fail_count}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="ml-auto flex shrink-0 items-center gap-2">
+                            <span className="text-xs text-muted-foreground">{keyRow.req_count} 次</span>
+                            <Toggle
+                              checked={keyRow.enabled && originRow.enabled}
+                              label="启用密钥"
+                              disabled={!originRow.enabled}
+                              onToggle={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
+                            />
+                            <button
+                              type="button"
+                              className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
+                              aria-label="删除密钥"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="ml-auto flex shrink-0 items-center gap-2">
-                          <span className="text-xs text-muted-foreground">{keyRow.req_count} 次</span>
-                          <Toggle
-                            checked={keyRow.enabled && originRow.enabled}
-                            label="启用密钥"
-                            disabled={!originRow.enabled}
-                            onToggle={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
-                          />
-                          <button
-                            type="button"
-                            className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
-                            aria-label="删除密钥"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </article>
             )
           })}

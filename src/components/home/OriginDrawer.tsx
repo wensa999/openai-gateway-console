@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { KeyRound, Plus, Trash2 } from "lucide-react"
+import { ChevronDown, KeyRound, Plus, Trash2 } from "lucide-react"
 
 import { CopyUpstreamKey } from "@/components/home/CopyUpstreamKey"
 import { Badge } from "@/components/ui/badge"
@@ -61,6 +61,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
     .filter((line) => line.length > 0).length
 
   const poolKeys = editing ? p.keyRows.filter((row) => row.originId === editing.id) : []
+  const [poolExpanded, setPoolExpanded] = useState(poolKeys.length <= 5)
 
   const reset = () => {
     setOriginName("")
@@ -214,66 +215,81 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
 
           {isEdit ? (
             <div className="space-y-2 rounded-sm border border-border bg-background p-3">
-              <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={poolExpanded}
+                aria-controls="origin-key-pool"
+                onClick={() => setPoolExpanded((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 text-left"
+              >
                 <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-widest text-muted-foreground">
                   <KeyRound className="h-3.5 w-3.5 text-primary" />
                   当前密钥池
                 </span>
-                <Badge variant="outline" className="font-mono text-xs">
-                  {poolKeys.length} 把
-                </Badge>
-              </div>
+                <span className="flex items-center gap-1.5">
+                  <Badge variant="outline" className="font-mono text-xs">
+                    {poolKeys.length} 把
+                  </Badge>
+                  <span className="font-mono text-xs text-primary">{poolExpanded ? "收起" : "展开"}</span>
+                  <ChevronDown
+                    className={cn("h-3.5 w-3.5 text-primary transition-transform", poolExpanded && "rotate-180")}
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
 
-              {poolKeys.length === 0 ? (
-                <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
-                  这个上游还没有密钥，在下方追加一把
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {poolKeys.map((keyRow) => (
-                    <div
-                      key={keyRow.id}
-                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                          {keyRow.req_count} 次
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <CopyUpstreamKey row={keyRow} flash={p.flash} />
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={keyRow.enabled}
-                          aria-label="启用密钥"
-                          onClick={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
-                          className={cn(
-                            "relative h-5 w-9 shrink-0 rounded-full border border-border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            keyRow.enabled ? "bg-primary" : "bg-background",
-                          )}
-                        >
-                          <span
+              <div id="origin-key-pool" hidden={!poolExpanded}>
+                {poolKeys.length === 0 ? (
+                  <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
+                    这个上游还没有密钥，在下方追加一把
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {poolKeys.map((keyRow) => (
+                      <div
+                        key={keyRow.id}
+                        className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                            {keyRow.req_count} 次
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <CopyUpstreamKey row={keyRow} flash={p.flash} />
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={keyRow.enabled}
+                            aria-label="启用密钥"
+                            onClick={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}
                             className={cn(
-                              "absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all",
-                              keyRow.enabled ? "left-[18px] bg-primary-foreground" : "left-0.5 bg-muted-foreground",
+                              "relative h-5 w-9 shrink-0 rounded-full border border-border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                              keyRow.enabled ? "bg-primary" : "bg-background",
                             )}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          className="text-muted-foreground transition-colors hover:text-destructive"
-                          onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
-                          aria-label="删除密钥"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          >
+                            <span
+                              className={cn(
+                                "absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all",
+                                keyRow.enabled ? "left-[18px] bg-primary-foreground" : "left-0.5 bg-muted-foreground",
+                              )}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className="text-muted-foreground transition-colors hover:text-destructive"
+                            onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
+                            aria-label="删除密钥"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="space-y-1.5 border-t border-border pt-2">
                 <label htmlFor="origin-append-keys" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
