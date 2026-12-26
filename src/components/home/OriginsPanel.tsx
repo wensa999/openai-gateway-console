@@ -1,5 +1,6 @@
 import { useState } from "react"
-import { Activity, Boxes, Pencil, Plus, Trash2 } from "lucide-react"
+import { Activity, Boxes, Pencil, Plus, Search, Trash2 } from "lucide-react"
+import { CopyUpstreamKey } from "@/components/home/CopyUpstreamKey"
 
 import { PanelCard } from "@/components/home/PanelCard"
 import { Badge } from "@/components/ui/badge"
@@ -50,6 +51,9 @@ function Toggle({
 export function OriginsPanel({ p }: OriginsPanelProps) {
   const [open, setOpen] = useState(true)
   const [probeOpenId, setProbeOpenId] = useState("")
+  const [search, setSearch] = useState("")
+  const keyword = search.trim().toLowerCase()
+  const filtered = p.origins.filter((row) => `${row.name} ${row.base_url}`.toLowerCase().includes(keyword))
 
   return (
     <PanelCard
@@ -85,11 +89,17 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
         </div>
       ) : (
         <div className="space-y-3">
-          {p.origins.map((originRow) => {
+          {(p.origins.length > 3 || keyword) && <label className="relative block">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input type="search" aria-label="搜索上游" placeholder="搜索上游名称或地址" value={search} onChange={(e) => setSearch(e.target.value)}
+              className="h-9 w-full rounded-md border border-border bg-muted/70 pl-9 pr-3 text-[13px] placeholder:text-muted-foreground focus:border-primary focus:outline-none" />
+          </label>}
+          {!filtered.length && <p className="py-6 text-center text-sm text-muted-foreground">未找到匹配的上游</p>}
+          {filtered.map((originRow) => {
             const originKeys = p.keyRows.filter((row) => row.originId === originRow.id)
             const enabledKeys = originKeys.filter((row) => row.enabled)
             const live = p.liveOrigins.find((row) => row.id === originRow.id)
-            const cursorIndex = live ? live.cursorIndex : 0
+            const cursorIndex = p.settings.key_rotation && live ? live.cursorIndex : 0
             const cursorKey = enabledKeys[cursorIndex]
             const masterOn = originRow.enabled && enabledKeys.length > 0
             // 优先用全链路统计；状态还没回来时退回到当前链路的节点数
@@ -109,7 +119,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
             return (
               <article
                 key={originRow.id}
-                className="rounded-sm border border-border bg-background p-3 transition-shadow hover:shadow-md"
+                className="rounded-xl border border-border p-3 hover:border-primary/30"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -117,17 +127,17 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                       className={cn(
                         "h-2 w-2 shrink-0 rounded-full",
                         lampState === "online"
-                          ? "bg-primary"
+                          ? "bg-positive ring-[3px] ring-positive/10"
                           : lampState === "degraded"
-                            ? "bg-muted-foreground"
-                            : "bg-destructive",
+                            ? "bg-warning"
+                            : "bg-muted-foreground",
                       )}
                     />
                     <div className="min-w-0">
-                      <h3 className="truncate font-display text-sm font-semibold text-foreground">
+                      <h3 className="truncate font-display text-[15px] font-semibold text-foreground" title={originRow.name}>
                         {originRow.name}
                       </h3>
-                      <p className="truncate font-mono text-xs text-muted-foreground">{originRow.base_url}</p>
+                      <p className="truncate font-mono text-xs text-muted-foreground" title={originRow.base_url}>{originRow.base_url}</p>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -149,7 +159,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                      onClick={() => void p.removeOrigin(originRow.id)}
+                      onClick={() => { if (window.confirm(`删除上游「${originRow.name}」及其密钥、关联节点？`)) void p.removeOrigin(originRow.id) }}
                       aria-label="删除上游"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -158,9 +168,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline" className="font-mono text-xs">
-                    密钥 {originKeys.length}
-                  </Badge>
+                  <span className="text-xs text-muted-foreground">密钥 {originKeys.length} · 节点 {nodeCount} · {originRow.timeout_sec}s</span>
                   {originRow.enabled && originKeys.length > 0 && enabledKeys.length === 0 ? (
                     <>
                       <Badge variant="outline" className="border-destructive/40 font-mono text-xs text-destructive">
@@ -175,21 +183,11 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                       </button>
                     </>
                   ) : null}
-                  <Badge
-                    variant="outline"
-                    className="font-mono text-xs"
-                    title="这条上游在所有链路里的节点总数"
-                  >
-                    节点 {nodeCount}
-                  </Badge>
-                  <Badge variant="outline" className="font-mono text-xs">
-                    超时 {originRow.timeout_sec}s
-                  </Badge>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="ml-auto h-6 px-2 font-mono text-xs text-primary"
+                    className="ml-auto h-7 px-1.5 text-xs text-primary"
                     disabled={p.probingId === originRow.id}
                     onClick={() => void p.probeOrigin(originRow.id)}
                   >
@@ -200,7 +198,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-2 font-mono text-xs text-primary"
+                    className="h-7 px-1.5 text-xs text-primary"
                     onClick={() => p.setModelDrawerOriginId(originRow.id)}
                   >
                     <Boxes className="mr-1 h-3 w-3" />
@@ -210,7 +208,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-2 font-mono text-xs text-primary"
+                    className="h-7 px-1.5 text-xs text-primary"
                     onClick={() => p.openOriginEditor(originRow.id)}
                   >
                     <Pencil className="mr-1 h-3 w-3" />
@@ -309,24 +307,23 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                   ) : null}
                   {originKeys.length === 0 ? (
                     <p className="rounded-sm border border-dashed border-border px-2 py-2 text-center font-mono text-xs text-muted-foreground">
-                      暂无密钥 · 点上方「添加上游」批量粘贴
+                      暂无密钥 · 点击「编辑」追加密钥
                     </p>
                   ) : (
                     originKeys.map((keyRow) => (
                       <div
                         key={keyRow.id}
                         className={cn(
-                          "flex items-center justify-between gap-2 rounded-sm border px-2 py-1.5",
-                          keyRow.id === cursorKey?.id
-                            ? "border-primary/40 bg-primary/5"
-                            : "border-border bg-card",
+                          "flex flex-wrap items-center justify-between gap-1 rounded-sm border border-transparent px-2 py-1",
+                          keyRow.id === cursorKey?.id ? "bg-primary/[0.06]" : "bg-muted",
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>
-                          {keyRow.id === cursorKey?.id ? (
-                            <span className="shrink-0 rounded-sm bg-primary px-1 font-mono text-xs text-primary-foreground">
-                              本轮
+                          <CopyUpstreamKey row={keyRow} flash={p.flash} />
+                          {enabledKeys.length > 1 && keyRow.id === cursorKey?.id ? (
+                            <span className="shrink-0 rounded-md bg-primary/10 px-1.5 text-xs text-primary">
+                              下一把
                             </span>
                           ) : null}
                           {keyRow.fail_count > 0 ? (
@@ -335,8 +332,8 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                             </span>
                           ) : null}
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <span className="font-mono text-xs text-muted-foreground">{keyRow.req_count} 次</span>
+                        <div className="ml-auto flex shrink-0 items-center gap-2">
+                          <span className="text-xs text-muted-foreground">{keyRow.req_count} 次</span>
                           <Toggle
                             checked={keyRow.enabled && originRow.enabled}
                             label="启用密钥"
@@ -345,8 +342,8 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                           />
                           <button
                             type="button"
-                            className="text-muted-foreground transition-colors hover:text-destructive"
-                            onClick={() => void p.removeKey(keyRow.id)}
+                            className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
                             aria-label="删除密钥"
                           >
                             <Trash2 className="h-3 w-3" />

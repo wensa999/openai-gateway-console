@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { KeyRound, Plus, Trash2 } from "lucide-react"
 
+import { CopyUpstreamKey } from "@/components/home/CopyUpstreamKey"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -70,7 +71,16 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
   }
 
   const handleSubmit = async () => {
-    if (!originName.trim() || !baseUrl.trim()) return
+    if (!originName.trim() || !baseUrl.trim() || submitting) return
+    try {
+      const parsed = new URL(baseUrl.trim())
+      if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error()
+    } catch {
+      return p.flash("error", "请填写有效的 HTTP(S) 地址，不要包含账号、查询参数或锚点")
+    }
+    if (!Number.isInteger(Number(timeoutSec)) || Number(timeoutSec) < 1 || Number(timeoutSec) > 300) {
+      return p.flash("error", "超时应为 1–300 秒之间的整数")
+    }
     setSubmitting(true)
     const headers = parseHeaders(headersText)
     if (isEdit && editing) {
@@ -92,13 +102,14 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
       }
     }
     setSubmitting(false)
-    reset()
   }
 
   const handleAppendKeys = async () => {
-    if (!editing || !appendKeys.trim()) return
-    await p.addKeys(editing.id, appendKeys)
-    setAppendKeys("")
+    if (!editing || !appendKeys.trim() || submitting) return
+    setSubmitting(true)
+    const remaining = await p.addKeys(editing.id, appendKeys)
+    setAppendKeys(remaining)
+    setSubmitting(false)
   }
 
   return (
@@ -120,7 +131,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
           <DialogTitle className="font-display">{isEdit ? "编辑上游" : "添加上游"}</DialogTitle>
           <DialogDescription>
             {isEdit
-              ? "改完地址与超时后保存；下面可以启停、删除已有密钥，或继续追加新的密钥。"
+              ? "地址与超时需保存。密钥可直接复制、启停、删除或追加。"
               : "填好 OpenAI 兼容地址，密钥支持整段多行粘贴，一次导入。"}
           </DialogDescription>
         </DialogHeader>
@@ -212,7 +223,8 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
                           {keyRow.req_count} 次
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <CopyUpstreamKey row={keyRow} flash={p.flash} />
                         <button
                           type="button"
                           role="switch"
@@ -234,7 +246,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
                         <button
                           type="button"
                           className="text-muted-foreground transition-colors hover:text-destructive"
-                          onClick={() => void p.removeKey(keyRow.id)}
+                          onClick={() => { if (window.confirm(`确认删除密钥 ${keyRow.masked}？`)) void p.removeKey(keyRow.id) }}
                           aria-label="删除密钥"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -261,7 +273,7 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!appendKeys.trim()}
+                  disabled={submitting || !appendKeys.trim()}
                   onClick={() => void handleAppendKeys()}
                 >
                   <Plus className="mr-1 h-3.5 w-3.5" />

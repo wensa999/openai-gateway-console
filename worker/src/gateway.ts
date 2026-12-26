@@ -1,17 +1,16 @@
 // 网关核心：选链、密钥轮询、故障转移、智能封禁、真流式转发、测活与测试台
 import {
-  all,
   findChainByNameOrAlias,
   getChain,
   getNode,
   getOrigin,
   getSettings,
   keysOfOrigin,
-  listChains,
   listKeys,
   listNodes,
-  listOrigins,
   nextCounter,
+  originPool,
+  routingSnapshot,
   run,
 } from "./store"
 import type { ChainRow, Env, KeyRow, NodeRow, OriginRow, Settings } from "./types"
@@ -81,8 +80,7 @@ export async function resolveTarget(
   requested: string,
   chainParam: string,
 ): Promise<Target> {
-  const chains = await listChains(env)
-  const allNodes = await listNodes(env)
+  const { chains, nodes: allNodes } = await routingSnapshot(env)
 
   let defaultChain: ChainRow | null = null
   for (let i = 0; i < chains.length; i++) {
@@ -97,11 +95,11 @@ export async function resolveTarget(
   let startNodeId = ""
 
   if (chainParam) {
-    targetChain = chains.find((c) => c.id === chainParam) || targetChain
+    targetChain = chains.find((c) => c.enabled && c.id === chainParam) || targetChain
   } else if (requested && requested !== "auto") {
     let aliasHit = false
     for (let i = 0; i < chains.length; i++) {
-      if (chainAlias(chains[i], i) === requested) {
+      if (chains[i].enabled && chainAlias(chains[i], i) === requested) {
         targetChain = chains[i]
         aliasHit = true
         break
@@ -113,7 +111,7 @@ export async function resolveTarget(
       let bestPos = 9999
       for (const node of allNodes) {
         if (node.model !== requested) continue
-        const chainIdx = chains.findIndex((c) => c.id === node.chain_id)
+        const chainIdx = chains.findIndex((c) => c.enabled && c.id === node.chain_id)
         const idx = chainIdx < 0 ? 9999 : chainIdx
         if (idx < bestChainIdx || (idx === bestChainIdx && node.position < bestPos)) {
           best = node
@@ -145,26 +143,10 @@ interface OrderedKeys {
   start: number
 }
 
-// 同一上游的多把密钥：少失败、少使用的排前面（magpie 的 least_used 思路），
-// 再叠加一个跨请求的轮询指针，避免总是压在同一个 key 上。
-async function orderedEnabledKeys(env: Env, originId: string, rotation: boolean): Promise<OrderedKeys> {
-  const allKeys = await keysOfOrigin(env, originId, false)
-  const enabled = allKeys.filter((k) => k.enabled)
-  if (!enabled.length) return { list: [], start: 0 }
-  if (!rotation) return { list: enabled, start: 0 }
-  const sorted = enabled
-    .slice()
-    .sort((a, b) => (a.fail_count || 0) - (b.fail_count || 0) || (a.req_count || 0) - (b.req_count || 0))
-  let tick = 0
-  try {
-    tick = await nextCounter(env, "rrkey:" + originId)
-  } catch {
-    tick = 0
-  }
-  const start = sorted.length > 1 ? (tick - 1 + sorted.length) % sorted.length : 0
-  const ordered: KeyRow[] = []
-  for (let i = 0; i < sorted.length; i++) ordered.push(sorted[(start + i) % sorted.length])
-  return { list: ordered, start }
+// 轮询以稳定的入池顺序为准，不能同时按每次都会变化的 req_count 重排，否则会反复选中同一把。
+function orderedEnabledKeys(enabled: KeyRow[], tick: number): OrderedKeys {
+  const start = enabled.length > 1 ? (tick - 1) % enabled.length : 0
+  return { list: enabled.slice(start).concat(enabled.slice(0, start)), start }
 }
 
 function headersOf(origin: OriginRow, key: string): Record<string, string> {
@@ -174,73 +156,33 @@ function headersOf(origin: OriginRow, key: string): Record<string, string> {
   return headers
 }
 
-async function keySuccess(env: Env, keyId: string): Promise<void> {
-  await run(
-    env.DB,
-    "UPDATE keys SET req_count = req_count + 1, fail_count = 0, last_used = ? WHERE id = ?",
-    nowIso(),
-    keyId,
-  )
+async function recordSuccess(env: Env, keyId: string, nodeId: string, resetOnOk: boolean): Promise<void> {
+  const used = nowIso()
+  const reset = resetOnOk ? ", fail_count = 0, ban_count = 0" : ""
+  await env.DB.batch([
+    env.DB.prepare("UPDATE keys SET req_count = req_count + 1, fail_count = 0, last_used = ? WHERE id = ?").bind(used, keyId),
+    env.DB.prepare(`UPDATE chain_nodes SET ok_count = ok_count + 1, req_count = req_count + 1,
+      last_used = ?, last_error = '', banned_until = '', cooldown_until = ''${reset} WHERE id = ?`).bind(used, nodeId),
+  ])
 }
 
 async function keyFailure(env: Env, keyId: string): Promise<void> {
   await run(env.DB, "UPDATE keys SET fail_count = fail_count + 1, last_used = ? WHERE id = ?", nowIso(), keyId)
 }
 
-async function nodeSuccess(env: Env, node: NodeRow, resetOnOk: boolean): Promise<void> {
-  if (resetOnOk) {
-    await run(
-      env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, req_count = req_count + 1, last_used = ?, last_error = '', banned_until = '', cooldown_until = '', fail_count = 0, ban_count = 0 WHERE id = ?",
-      nowIso(),
-      node.id,
-    )
-  } else {
-    await run(
-      env.DB,
-      "UPDATE chain_nodes SET ok_count = ok_count + 1, req_count = req_count + 1, last_used = ?, last_error = '', banned_until = '', cooldown_until = '' WHERE id = ?",
-      nowIso(),
-      node.id,
-    )
-  }
-}
-
 async function nodeFailure(env: Env, node: NodeRow, reason: string, settings: Settings): Promise<void> {
-  const failCount = (node.fail_count || 0) + 1
-  const failTotal = (node.fail_total || 0) + 1
-  const lastError = clip(reason, 480)
-  if (failCount >= settings.failed_threshold) {
-    const banCount = (node.ban_count || 0) + 1
-    let duration = settings.base_ban_sec * Math.pow(settings.ban_multiplier, banCount - 1)
-    if (duration > settings.max_ban_sec) duration = settings.max_ban_sec
-    if (duration < 1) duration = 1
-    const until = new Date(nowMs() + duration * 1000).toISOString()
-    await run(
-      env.DB,
-      "UPDATE chain_nodes SET fail_count = 0, fail_total = ?, req_count = req_count + 1, last_used = ?, last_error = ?, ban_count = ?, banned_until = ?, cooldown_until = '' WHERE id = ?",
-      failTotal,
-      nowIso(),
-      lastError,
-      banCount,
-      until,
-      node.id,
-    )
-  } else {
-    // 未到封禁阈值：进入一段可配置的冷却期，冷却期内优先使用其它节点
-    let cooldownUntil = ""
-    const cooldownSec = Math.max(0, Number(settings.cooldown_sec) || 0)
-    if (cooldownSec > 0) cooldownUntil = new Date(nowMs() + cooldownSec * 1000).toISOString()
-    await run(
-      env.DB,
-      "UPDATE chain_nodes SET fail_count = ?, fail_total = ?, req_count = req_count + 1, last_used = ?, last_error = ?, cooldown_until = ? WHERE id = ?",
-      failCount,
-      failTotal,
-      nowIso(),
-      lastError,
-      cooldownUntil,
-      node.id,
-    )
-  }
+  const now = nowMs()
+  const duration = Math.max(1, Math.min(settings.max_ban_sec, settings.base_ban_sec * settings.ban_multiplier ** node.ban_count))
+  const until = new Date(now + duration * 1000).toISOString()
+  const cool = settings.cooldown_sec > 0 ? new Date(now + settings.cooldown_sec * 1000).toISOString() : ""
+  // 并发请求可能读到同一份快照，失败累加和阈值判定必须用更新时的数据库值。
+  await run(env.DB, `UPDATE chain_nodes SET
+    fail_total = fail_total + 1, req_count = req_count + 1, last_used = ?1, last_error = ?2,
+    fail_count = CASE WHEN fail_count + 1 >= ?3 THEN 0 ELSE fail_count + 1 END,
+    ban_count = ban_count + (fail_count + 1 >= ?3),
+    banned_until = CASE WHEN fail_count + 1 >= ?3 THEN MAX(banned_until, ?4) ELSE banned_until END,
+    cooldown_until = CASE WHEN fail_count + 1 >= ?3 THEN '' ELSE ?5 END
+    WHERE id = ?6`, new Date(now).toISOString(), clip(reason, 480), settings.failed_threshold, until, cool, node.id)
 }
 
 /**
@@ -310,12 +252,7 @@ async function orderNodesForAttempt(
     return preferred.concat(cooling.map((item) => item.node))
   }
 
-  let tick = 0
-  try {
-    tick = await nextCounter(env, "rr:" + (chainKey || "auto"))
-  } catch {
-    tick = 0
-  }
+  const tick = await nextCounter(env, "rr:" + (chainKey || "auto")).catch(() => 1)
 
   if (mode === "weighted") return weightedOrder(base, tick)
 
@@ -360,8 +297,8 @@ function isJsonErrorBody(raw: string): boolean {
  */
 function classifyFailure(status: number, netErr: string, respText: string, contentType: string): FailureKind {
   if (netErr) return "fault"
-  if (status >= 200 && status < 300) return "none"
   const html = looksLikeHtml(respText, contentType)
+  if (status >= 200 && status < 300) return html ? "edge" : "none"
   if (status === 401) return "key"
   if (status === 403) return html || !isJsonErrorBody(respText) ? "edge" : "key"
   if (status === 408 || status === 429) return "fault"
@@ -512,13 +449,12 @@ export async function handleGateway(
       }
     }
 
-    let body: Record<string, any> = {}
-    try {
-      body = (await request.json()) as Record<string, any>
-    } catch {
-      body = {}
+    const input: unknown = await request.json().catch(() => null)
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      const message = "请求体必须是有效的 JSON 对象"
+      return json({ error: { message, type: "invalid_request_error" }, message }, 400)
     }
-    if (!body || typeof body !== "object") body = {}
+    const body = input as Record<string, unknown>
 
     const requested = String(body.model || "").trim()
     const chainParam = String(body.chain_id || url.searchParams.get("chain_id") || "")
@@ -543,6 +479,7 @@ export async function handleGateway(
     let lastStatus = 503
     let okKeyInfo: Record<string, unknown> | null = null
     let okNodeLabel = ""
+    let firstDispatchMs = 0
     const triedNodes: Array<Record<string, unknown>> = []
 
     let successResponse: Response | null = null
@@ -581,12 +518,12 @@ export async function handleGateway(
         await sleep(waitMs)
       }
 
-      const origin = await getOrigin(env, node.origin)
-      if (!origin || !origin.enabled) continue
+      const { origin, enabled, tick } = await originPool(env, node.origin, settings.key_rotation)
+      if (!origin) continue
       const originName = origin.name || "未知上游"
       const nodeModel = node.model
 
-      const keyOrder = await orderedEnabledKeys(env, node.origin, settings.key_rotation)
+      const keyOrder = orderedEnabledKeys(enabled, tick)
       const ordered = keyOrder.list
       if (!ordered.length) {
         nodeAttempts++
@@ -604,7 +541,7 @@ export async function handleGateway(
         continue
       }
 
-      const payload: Record<string, any> = {}
+      const payload: Record<string, unknown> = {}
       for (const key of Object.keys(body)) {
         if (key === "model" || key === "stream" || key === "chain_id") continue
         payload[key] = body[key]
@@ -621,8 +558,8 @@ export async function handleGateway(
       let nodeOk = false
       let keysTriedThisNode = 0
       let nodeLastReason = ""
-      let nodeLastStatus = 0
       let nodeFault = false
+      let edgeBlocked = false
       let nodeRejected = false
 
       for (let ki = 0; ki < ordered.length; ki++) {
@@ -651,6 +588,7 @@ export async function handleGateway(
             controller.abort()
           }, attemptTimeoutMs)
           try {
+            if (!upstreamTried) firstDispatchMs = t0 - startedAt
             upstreamTried = true
             sawAttempt = true
             response = await fetch(baseUrl + target.endpoint, {
@@ -661,7 +599,7 @@ export async function handleGateway(
             })
             statusCode = response.status
             contentType = response.headers.get("content-type") || ""
-            const isSseSuccess = statusCode >= 200 && statusCode < 300 && wantStream && contentType.indexOf("text/event-stream") >= 0
+            const isSseSuccess = response.ok && wantStream && contentType.toLowerCase().includes("text/event-stream")
             if (isSseSuccess) {
               sseBody = response.body
             } else {
@@ -677,10 +615,11 @@ export async function handleGateway(
           attempts++
           keysTriedThisNode++
 
-          const isSuccess = !netErr && statusCode >= 200 && statusCode < 300
-          if (isSuccess && !netErr) {
-            await keySuccess(env, keyRec.id)
-            await nodeSuccess(env, node, settings.reset_on_success)
+          const kind = classifyFailure(statusCode, netErr, respText, contentType)
+          if (kind === "none") {
+            // 数据库统计不能阻塞 SSE 首字，也不能让已经成功的付费调用变成 500。
+            ctx.waitUntil(recordSuccess(env, keyRec.id, node.id, settings.reset_on_success)
+              .catch(() => console.warn("gateway: success counters unavailable")))
             okFlag = true
             nodeOk = true
             okNodeLabel = originName + "/" + nodeModel
@@ -708,7 +647,7 @@ export async function handleGateway(
                 status: 200,
                 headers: {
                   "content-type": contentType || "text/event-stream; charset=utf-8",
-                  "cache-control": "no-cache",
+                  "cache-control": "no-store, no-transform",
                   "x-accel-buffering": "no",
                   ...CORS_HEADERS,
                 },
@@ -731,10 +670,8 @@ export async function handleGateway(
             break
           }
 
-          const kind = classifyFailure(statusCode, netErr, respText, contentType)
           const reason = describeFailure(statusCode, netErr, respText, contentType, timedOut)
           nodeLastReason = reason
-          nodeLastStatus = statusCode
           lastStatus = statusCode || 502
           lastErr = reason
           nodeKeyTries.push({
@@ -756,6 +693,7 @@ export async function handleGateway(
           }
 
           if (kind === "key") {
+            sawNon429Failure = true
             // 401 / JSON 形式的 403：密钥问题，只记密钥失败，换下一把钥匙
             await keyFailure(env, keyRec.id)
             break
@@ -763,6 +701,7 @@ export async function handleGateway(
 
           // fault / edge：上游故障（含 Azure App Gateway 这类边缘网关的 HTML 403）
           nodeFault = true
+          edgeBlocked = kind === "edge"
           anyFault = true
           if (statusCode !== 429) sawNon429Failure = true
           if (kind === "fault") await keyFailure(env, keyRec.id)
@@ -777,8 +716,8 @@ export async function handleGateway(
           break
         }
 
-        if (nodeOk) break
-        if (nodeRejected) break
+        // HTML 拦截来自整个入口，换同站密钥只会增加故障转移延迟。
+        if (nodeOk || nodeRejected || edgeBlocked || nowMs() >= deadline - 1000) break
       }
 
       if (nodeOk) break
@@ -821,7 +760,9 @@ export async function handleGateway(
     if (okFlag && successResponse) {
       const headers = new Headers(successResponse.headers)
       headers.set("x-gateway-attempts", String(attempts))
-      if (okNodeLabel) headers.set("x-gateway-node", okNodeLabel)
+      headers.set("server-timing", `dispatch;dur=${firstDispatchMs}, gateway;dur=${totalMs}`)
+      // HTTP 头不能直接容纳中文名称；普通 ASCII 值保持原格式。
+      if (okNodeLabel) headers.set("x-gateway-node", /[^\x20-\x7e]/.test(okNodeLabel) ? encodeURI(okNodeLabel) : okNodeLabel)
       return new Response(successResponse.body, { status: successResponse.status, headers })
     }
 
@@ -884,9 +825,7 @@ export async function handleGateway(
 
 export async function handleModels(env: Env): Promise<Response> {
   try {
-    const chains = await listChains(env)
-    const nodes = await listNodes(env)
-    const origins = await listOrigins(env)
+    const { chains, nodes, origins } = await routingSnapshot(env, true)
     const originName: Record<string, string> = {}
     const originEnabled: Record<string, boolean> = {}
     for (const o of origins) {
@@ -925,12 +864,8 @@ export async function handleModels(env: Env): Promise<Response> {
 export async function handleTest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const startedAt = nowMs()
   try {
-    let body: Record<string, any> = {}
-    try {
-      body = (await request.json()) as Record<string, any>
-    } catch {
-      body = {}
-    }
+    const body = await request.json<Record<string, unknown>>().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail(400, "测试参数格式不正确")
     const prompt = String(body.prompt || "").trim()
     const chainId = String(body.chain_id || "")
     let wantStream = body.stream === true
@@ -996,8 +931,8 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
         })
         continue
       }
-      const origin = await getOrigin(env, node.origin)
-      if (!origin || !origin.enabled) {
+      const { origin, enabled, tick } = await originPool(env, node.origin, settings.key_rotation)
+      if (!origin) {
         jumps.push({
           node: node.model,
           nodeId: node.id,
@@ -1014,7 +949,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
       const originName = origin.name || "未知上游"
       const nodeModel = node.model
 
-      const keyOrder = await orderedEnabledKeys(env, node.origin, settings.key_rotation)
+      const keyOrder = orderedEnabledKeys(enabled, tick)
       const ordered = keyOrder.list
       if (!ordered.length) {
         nodeAttempts++
@@ -1081,8 +1016,8 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
         attempts++
         keysTriedThisNode++
 
-        const hopOk = !netErr && statusCode >= 200 && statusCode < 300
-        if (hopOk) {
+        const kind = classifyFailure(statusCode, netErr, respText, contentType)
+        if (kind === "none") {
           let hopContent = ""
           if (wantStream && respText.indexOf("data:") >= 0) hopContent = sseToText(respText)
           if (!hopContent) {
@@ -1103,8 +1038,7 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
           }
           if (!hopContent) hopContent = clip(respText, 2000)
 
-          await keySuccess(env, keyRec.id)
-          await nodeSuccess(env, node, settings.reset_on_success)
+          await recordSuccess(env, keyRec.id, node.id, settings.reset_on_success)
           if (!content) content = hopContent
           jumps.push({
             node: nodeModel,
@@ -1122,7 +1056,6 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
           break
         }
 
-        const kind = classifyFailure(statusCode, netErr, respText, contentType)
         if (kind === "client") {
           const rejectText = describeFailure(statusCode, netErr, respText, contentType, false)
           nodeLastReason = rejectText
@@ -1155,17 +1088,12 @@ export async function handleTest(request: Request, env: Env, ctx: ExecutionConte
           skipped: false,
           error: reason,
         })
+        if (kind === "edge") break
       }
 
       if (nodeOk) break
 
       nodeAttempts++
-      const nodeTries = jumps.filter((j) => j.nodeId === node.id && j.keyIndex > 0)
-      let sameKeyErr = nodeTries.length > 1
-      const firstKeyErr = nodeTries.length ? String(nodeTries[0].error || "") : ""
-      for (const row of nodeTries) {
-        if (String(row.error || "") !== firstKeyErr) sameKeyErr = false
-      }
       const nodeFailReason = nodeRejected
         ? "上游拒绝：" + nodeLastReason
         : "所有 " + keysTriedThisNode + " 把密钥失败：" + nodeLastReason
@@ -1280,7 +1208,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
       const t0 = nowMs()
       let statusCode = 0
       let errText = ""
-      let keyModels: string[] = []
+      const keyModels: string[] = []
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutSec * 1000)
       try {
@@ -1291,19 +1219,14 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
         })
         statusCode = res.status
         const raw = await res.text()
-        let parsed: any = null
+        let parsed: { data?: unknown; models?: unknown } | null
         try {
           parsed = JSON.parse(raw)
         } catch {
           parsed = null
         }
-        let arr: any[] | null = null
-        if (parsed) {
-          if (parsed.data && typeof parsed.data.length === "number") arr = parsed.data
-          else if (parsed.models && typeof parsed.models.length === "number") arr = parsed.models
-          else if (typeof parsed.length === "number") arr = parsed
-        }
-        if (arr) {
+        const arr = parsed?.data ?? parsed?.models ?? parsed
+        if (Array.isArray(arr)) {
           for (const item of arr) {
             let mid = ""
             if (typeof item === "string") mid = item
@@ -1312,7 +1235,8 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
             if (mid) keyModels.push(mid)
           }
         }
-        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw, res.headers.get("content-type") || ""), 160)
+        const type = res.headers.get("content-type") || ""
+        if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {
@@ -1415,7 +1339,8 @@ export async function probeNode(env: Env, nodeId: string): Promise<Response> {
         })
         statusCode = res.status
         const raw = await res.text()
-        if (statusCode < 200 || statusCode >= 300) errText = "HTTP " + statusCode + " " + clip(errMsgOf(raw, res.headers.get("content-type") || ""), 160)
+        const type = res.headers.get("content-type") || ""
+        if (!res.ok || looksLikeHtml(raw, type)) errText = describeFailure(statusCode, "", raw, type, false)
       } catch (err) {
         errText = clip(String((err as Error)?.message || err), 200)
       } finally {

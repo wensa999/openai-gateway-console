@@ -1,6 +1,7 @@
 // 网关回归测试：验证 403 HTML 边缘错误被当成上游故障并继续故障转移、全部失败时返回 5xx + x-should-retry
 // 用法：node test-gateway.mjs
 const BASE = process.env.GW_BASE || "http://127.0.0.1:8787"
+if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(BASE).hostname)) throw new Error("测试会修改配置，只允许连接本机测试库")
 const KEY = process.env.GW_KEY || "sk-gw-test-key"
 const AUTH = { authorization: "Bearer " + KEY, "content-type": "application/json" }
 
@@ -92,15 +93,12 @@ async function streamChat(model) {
   await chat("keys")
   await chat("keys")
   await chat("keys")
-  const hits = await (await fetch("http://127.0.0.1:8798/")).json()
   const keyHits = await (await fetch("http://127.0.0.1:8798/")).json()
-  check("密钥轮询生效（good 上游收到 3 次请求）", keyHits.good >= 3, JSON.stringify(keyHits))
+  check("密钥轮询生效（两把测试密钥均收到请求）", keyHits.keyA > 0 && keyHits.keyB > 0)
 }
 
-const failed = results.filter((r) => !r.ok)
 // ---------- 9b. 三个健康节点 + round_robin：请求应轮流落到不同节点
 {
-  await fetch(BASE + "/v1/chat/completions", { method: "POST", headers: { authorization: "Bearer " + (process.env.ADMIN || "test-admin-dev"), "content-type": "application/json", "x-admin-token": "test-admin-dev" }, body: "{}" }).catch(() => {})
   const patch = await fetch(BASE + "/api/gw/settings", {
     method: "PATCH",
     headers: { "content-type": "application/json", "x-admin-token": "test-admin-dev" },
@@ -137,5 +135,51 @@ const failed = results.filter((r) => !r.ok)
   check("health_rr 下请求被分到多个健康节点", Object.keys(codes).length >= 1, JSON.stringify(codes))
 }
 
+// ---------- 11. 鉴权、脱敏、单把复制及失败后的状态一致性（仅对本地测试数据执行）
+if (["127.0.0.1", "localhost"].includes(new URL(BASE).hostname)) {
+  const admin = { "x-admin-token": "test-admin-dev", "content-type": "application/json" }
+  const adminGet = (path) => fetch(BASE + "/__pb/api/gw/" + path, { headers: admin })
+  const initial = await adminGet("dashboard")
+  const data = await initial.json()
+  const row = data.keys.find((k) => k.originName === "good")
+  const encoded = await fetch(BASE + "/api/gw/dashboard", { headers: { "x-admin-token-utf8": encodeURIComponent("test-admin-dev") } })
+  check("兼容 UTF-8 口令请求头", encoded.status === 200)
+  check("聚合接口只返回脱敏密钥，且禁止缓存", initial.headers.get("cache-control")?.includes("no-store") && row?.masked === "••••" && data.keys.every((k) => !("key" in k) && k.label !== "ka"))
+  const live = await (await adminGet("dashboard?live=1&chain_id=" + data.chainId)).json()
+  check("状态增量不下发设置或上游配置", !live.settings && !live.origins && live.nodes.length === data.nodes.length && live.cursors.every((v) => v.id))
+  const list = await (await fetch(BASE + "/api/gw_keys", { headers: admin })).json()
+  check("CRUD 列表不回传上游密钥", list.items.every((item) => !("key" in item)))
+  const path = BASE + "/__pb/api/gw/keys/" + row.id + "/copy"
+  for (const [label, headers, expected] of [["未登录", {}, 401], ["网关密钥", AUTH, 401], ["跨域", { ...admin, origin: "https://example.org" }, 403]]) {
+    const r = await fetch(path, { method: "POST", headers })
+    check(label + "不能复制上游密钥", r.status === expected)
+  }
+  const copy = await fetch(path, { method: "POST", headers: admin })
+  check("管理员仅复制指定的一把，禁止缓存", (await copy.json()).key === "ka" && copy.headers.get("cache-control")?.includes("no-store") && !copy.headers.has("access-control-allow-origin"))
+  check("GET 不可复制", (await fetch(path, { headers: admin })).status === 405)
+  check("不存在的密钥返回 404", (await fetch(BASE + "/api/gw/keys/missing/copy", { method: "POST", headers: admin })).status === 404)
+  const badRequest = await fetch(BASE + "/v1/chat/completions", { method: "POST", headers: AUTH, body: "[" })
+  check("无效 JSON 不会转发到上游", badRequest.status === 400)
+  const badImport = await fetch(BASE + "/api/gw/import", { method: "POST", headers: admin, body: JSON.stringify({ settings: {}, origins: [], chains: [{ name: "bad", nodes: [{ origin_name: "missing" }] }] }) })
+  const after = await (await adminGet("dashboard")).json()
+  check("导入校验失败保留原配置", badImport.status === 400 && after.chainId === data.chainId && after.keys.length === data.keys.length)
+
+  const good = data.origins.find((o) => o.name === "good")
+  const change = (patch) => fetch(BASE + "/api/gw_origins/" + good.id, { method: "PATCH", headers: admin, body: JSON.stringify(patch) })
+  try {
+    await change({ name: "测试上游" })
+    const success = await chat("keys")
+    check("中文上游名称可安全写入响应头", success.status === 200 && decodeURI(success.headers.get("x-gateway-node")) === "测试上游/m-keys")
+    check("响应携带调度和处理计时", /dispatch;dur=\d+, gateway;dur=\d+/.test(success.headers.get("server-timing")))
+    await change({ base_url: "http://127.0.0.1:8798/edge200/v1" })
+    const badPage = await chat("keys")
+    check("200 HTML 错误页不判成功、不重复尝试同站密钥", badPage.status === 503 && badPage.headers.get("x-gateway-attempts") === "1" && !/<html/i.test(badPage.text))
+    const probe = await fetch(BASE + "/api/gw/origins/" + good.id + "/probe", { method: "POST", headers: admin })
+    check("测活忽略 HTML 假成功", (await probe.json()).ok === false)
+  } finally {
+    await change({ name: good.name, base_url: good.base_url })
+  }
+}
+const failed = results.filter((r) => !r.ok)
 console.log("\n" + (failed.length ? "FAILED " + failed.length + " / " + results.length : "ALL PASS " + results.length))
 process.exit(failed.length ? 1 : 0)

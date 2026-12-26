@@ -11,6 +11,7 @@ type GatewaySettingsPanelProps = { p: ReturnType<typeof useHome> }
 
 function maskKey(value: string) {
   if (!value) return "未设置"
+  if (value.length <= 5) return "••••"
   if (value.length <= 10) return `${value.slice(0, 3)}…${value.slice(-2)}`
   return `${value.slice(0, 6)}…${value.slice(-4)}`
 }
@@ -52,7 +53,7 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 type="button"
                 size="sm"
                 className="h-7 px-2 font-mono text-xs"
-                onClick={() => void p.generateGatewayKey()}
+                onClick={() => { if (!hasKey || window.confirm("替换后，正在使用旧网关密钥的客户端需要更新。继续吗？")) void p.generateGatewayKey() }}
               >
                 <Sparkles className="mr-1 h-3 w-3" />
                 随机生成
@@ -74,7 +75,7 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 size="sm"
                 className="h-7 px-2 font-mono text-xs text-destructive hover:text-destructive"
                 disabled={!hasKey}
-                onClick={() => void p.clearGatewayKey()}
+                onClick={() => { if (window.confirm("清空后，任何人都可调用网关。确认清空？")) void p.clearGatewayKey() }}
               >
                 <Trash2 className="mr-1 h-3 w-3" />
                 清空
@@ -83,6 +84,8 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
 
             <div className="flex items-center gap-2">
               <Input
+                type="password"
+                autoComplete="off"
                 value={keyDraft}
                 onChange={(event) => setKeyDraft(event.target.value)}
                 placeholder="手填密钥后保存，例如 sk-gw-…"
@@ -94,9 +97,11 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 size="sm"
                 className="h-8 shrink-0"
                 disabled={!keyDraft.trim()}
-                onClick={() => {
-                  void p.saveSettings({ gateway_key: keyDraft.trim() })
-                  setKeyDraft("")
+                onClick={async () => {
+                  if (await p.saveSettings({ gateway_key: keyDraft.trim() })) {
+                    setKeyDraft("")
+                    p.flash("ok", "网关密钥已保存")
+                  }
                 }}
               >
                 保存

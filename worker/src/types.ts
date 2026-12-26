@@ -5,7 +5,7 @@ export interface Env {
   BUCKET?: R2Bucket
   // 可选：把 /gw_uploads/ 映射到自定义公网域名（使用 R2 公网访问时）
   PUBLIC_UPLOAD_BASE?: string
-  // 可选：管理台访问口令。为空时不校验（建议改用 Cloudflare Access）
+  // 可选：管理台访问口令。为空时由首次访问者设置，D1 保存哈希。
   ADMIN_TOKEN?: string
 }
 

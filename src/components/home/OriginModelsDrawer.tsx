@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Check, Loader2, Plus, RefreshCw, Search } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -20,22 +20,15 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
   const originId = p.modelDrawerOriginId
   const origin = p.origins.find((row) => row.id === originId) || null
   const probe = originId ? p.probeResults[originId] : undefined
-  const fetchedModels = probe?.models || []
+  const fetchedModels = probe?.models
 
   const [selected, setSelected] = useState<string[]>([])
   const [manualModels, setManualModels] = useState<string[]>([])
   const [manualDraft, setManualDraft] = useState("")
   const [search, setSearch] = useState("")
 
-  useEffect(() => {
-    setSelected([])
-    setManualModels([])
-    setManualDraft("")
-    setSearch("")
-  }, [originId])
-
   const allModels = useMemo(() => {
-    const merged = [...fetchedModels]
+    const merged = [...(fetchedModels ?? [])]
     for (const model of manualModels) {
       if (!merged.includes(model)) merged.push(model)
     }

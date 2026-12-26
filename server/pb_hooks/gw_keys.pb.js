@@ -108,7 +108,10 @@ routerAdd("GET", "/api/gw_keys", function (e) {
       : $app.findRecordsByFilter("gw_keys", "", sort, perPage, (page - 1) * perPage)
     var items = []
     for (var i = 0; i < records.length; i++) {
-      items.push(records[i].publicExport())
+      var item = records[i].publicExport()
+      if (item.label === item.key) item.label = ""
+      delete item.key
+      items.push(item)
     }
     return e.json(200, { items: items, page: page, perPage: perPage, totalItems: items.length })
   } catch (err) {
@@ -125,7 +128,10 @@ routerAdd("GET", "/api/gw_keys/{id}", function (e) {
     var rec = null
     try { rec = $app.findRecordById("gw_keys", id) } catch (_) { rec = null }
     if (!rec) return e.json(404, { error: "not_found" })
-    return e.json(200, rec.publicExport())
+    var item = rec.publicExport()
+    if (item.label === item.key) item.label = ""
+    delete item.key
+    return e.json(200, item)
   } catch (err) {
     var msg = String(err && err.message || err)
     return e.json(500, { error: "get_failed", message: msg, fingerprint: msg.substring(0, 80) })
@@ -166,7 +172,10 @@ routerAdd("POST", "/api/gw_keys", function (e) {
     rec.set("last_used", body.last_used === undefined || body.last_used === null ? "" : String(body.last_used))
     rec.set("fail_count", (body.fail_count === undefined || body.fail_count === null) ? 0 : Number(body.fail_count))
     $app.save(rec)
-    return e.json(200, rec.publicExport())
+    var created = rec.publicExport()
+    if (created.label === created.key) created.label = ""
+    delete created.key
+    return e.json(200, created)
   } catch (err) {
     var msg = String(err && err.message || err)
     try { $app.logger().error("gw_keys create: " + msg) } catch (_) {}
@@ -190,7 +199,10 @@ routerAdd("PATCH", "/api/gw_keys/{id}", function (e) {
     if ("last_used" in body) rec.set("last_used", body.last_used === undefined || body.last_used === null ? "" : String(body.last_used))
     if ("fail_count" in body) rec.set("fail_count", (body.fail_count === undefined || body.fail_count === null) ? 0 : Number(body.fail_count))
     $app.save(rec)
-    return e.json(200, rec.publicExport())
+    var updated = rec.publicExport()
+    if (updated.label === updated.key) updated.label = ""
+    delete updated.key
+    return e.json(200, updated)
   } catch (err) {
     var msg = String(err && err.message || err)
     return e.json(500, { error: "update_failed", message: msg, fingerprint: msg.substring(0, 80) })

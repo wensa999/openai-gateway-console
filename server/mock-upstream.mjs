@@ -34,7 +34,12 @@ const server = http.createServer((req, res) => {
     hits[name] = (hits[name] || 0) + 1
     let wantStream = false
     try {
-      wantStream = JSON.parse(body).stream === true
+      const input = JSON.parse(body)
+      wantStream = input.stream === true
+      if (name === "good" && input.model === "m-keys") {
+        if (req.headers.authorization === "Bearer ka") hits.keyA = (hits.keyA || 0) + 1
+        if (req.headers.authorization === "Bearer kb") hits.keyB = (hits.keyB || 0) + 1
+      }
     } catch {
       /* ignore */
     }
@@ -45,8 +50,8 @@ const server = http.createServer((req, res) => {
       return
     }
 
-    if (name === "edge403") {
-      res.writeHead(403, { "content-type": "text/html" })
+    if (name === "edge403" || name === "edge200") {
+      res.writeHead(name === "edge200" ? 200 : 403, { "content-type": "text/html" })
       res.end(AZURE_403)
       return
     }

@@ -18,6 +18,15 @@
 
 默认不创建 R2，测试台的附件上传会提示未配置；需要上传图片/文件时，在根目录 `wrangler.toml` 里取消 R2 三行注释并重新部署即可。管理口令只保护管理台，给 agent 用的网关密钥是另一把（`sk-gw-...`）。
 
+## 管理台与性能
+
+- 概览展示接入地址、今日请求数、上游数量、链路和节点健康度；支持浅色 / 深色、上游搜索和移动端分区导航。
+- **复制上游密钥**：在「上游与密钥」或「编辑上游 → 当前密钥池」点击对应行的「复制」。Cloudflare 版按管理口令校验，只读取所选的一把，不把明文存入页面状态或浏览器存储。需要 HTTPS 或 localhost 和剪贴板权限。导出文件仍包含全部密钥，请妥善保管。PocketBase 版的复制按钮仅供本机管理台使用。
+- 已登录且有链路时，Cloudflare 版用一次 `/api/gw/dashboard` 完成鉴权与首屏读取，日志及弹窗按需加载。可见时每 12 秒刷新一次动态状态，隐藏时暂停，失败保留上次数据。带哈希的 `/assets/*` 静态资源可长期缓存，HTML 重新验证，管理 API 禁止缓存。
+- **高延迟网络**：网关用 D1 批处理读取路由、上游和密钥，成功统计在后台写入，不阻塞 SSE。工作台和接口同域，不依赖第三方字体或外部脚本。生产环境建议绑定可稳定访问的自定义域名，不对 `/api/*`、`/__pb/*` 和 `/v1/*` 配置 Cache Everything。中国大陆实际延迟取决于运营商、Cloudflare 入口、D1 和上游位置。
+- `Server-Timing` 成功响应头：`dispatch` 是进入网关处理函数至首次发送上游前的毫秒数，`gateway` 是进入处理函数至返回响应前的毫秒数（SSE 不含后续流传输）。不含浏览器到 Cloudflare 的网络耗时。
+- Cloudflare 配置导入先校验再以 D1 事务整体替换；失败回滚。旧版本配置若有同名上游，请先区分名称并同步修改节点的 `origin_name`。
+
 ## 特性
 
 - **任意上游**：只要兼容 OpenAI 协议（`/chat/completions`、`/embeddings`、`/models` 等），填 Base URL 和密钥即可接入。
@@ -27,7 +36,7 @@
   - 只有网络错误、5xx、429、408 这类**上游故障**才累计节点失败；
   - 400 / 404 / 422 等**请求本身被拒**不罚节点也不罚密钥，直接换下一个节点；
   - 401 / 403 **只记密钥失败**，不封节点；
-  - **例外：403 但响应是 HTML**（Azure Application Gateway / WAF / Nginx 的错误页）算**上游入口层拦截**——这是上游故障，节点进入冷却/封禁、立刻换下一个节点，HTML 永远不会被原样抛给调用方（见下方「不中断保证」）；
+  - **例外：403 或 2xx 但响应是 HTML**（Azure Application Gateway / WAF / Nginx 的错误页）算**上游入口层拦截**——这是上游故障，节点进入冷却/封禁、立刻换下一个节点，HTML 永远不会被原样抛给调用方（见下方「不中断保证」）；
   - 未到阈值前先进入短暂冷却（默认 15 秒、可配），冷却期内优先使用其它节点，其它节点都不可用时才兜底尝试；
   - 失败达到阈值后按「基础时长 × 倍数」递增封禁，封顶可配；封禁期间请求直接跳过，不再发起连接；
   - 冷却与封禁都会到点自动恢复调度；测活成功立即解除并清零失败计数。
@@ -79,7 +88,7 @@ npx wrangler d1 create openai-gateway
 # 4. 可选：创建 R2 存储桶（用于测试台附件上传）
 npx wrangler r2 bucket create openai-gateway-uploads
 
-# 5. 可选：设置管理台口令（不设置则管理台不设防）
+# 5. 可选：预设管理台口令（留空则在首次访问时设置）
 npx wrangler secret put ADMIN_TOKEN
 
 # 6. 部署（首次请求会自动建表，不需要手动初始化）
@@ -155,7 +164,7 @@ curl http://127.0.0.1:8080/__pb/api/gw/v1/chat/completions \
 - `GET /api/gw/v1/models`
 - 其余 OpenAI 路径（`images` / `audio` / `moderations` / `responses` / `rerank`）透传
 
-管理接口（前端使用）：`/api/gw/state`、`/api/gw/settings`、`/api/gw/keys`、`/api/gw/test`、`/api/gw/origins/{id}/probe`、`/api/gw/nodes/{id}/probe`、`/api/gw/export`、`/api/gw/import`、`/api/gw/upload`、`/api/gw/logs/clear`。
+管理接口（前端使用）：`GET /api/gw/dashboard`（Cloudflare）、`POST /api/gw/keys/{id}/copy`、`/api/gw/state`、`/api/gw/settings`、`/api/gw/keys`、`/api/gw/test`、`/api/gw/origins/{id}/probe`、`/api/gw/nodes/{id}/probe`、`/api/gw/export`、`/api/gw/import`、`/api/gw/upload`、`/api/gw/logs/clear`。
 
 ## 目录结构
 
@@ -177,13 +186,13 @@ server/
 
 ## 配置与数据安全
 
-- 上游地址、密钥、网关密钥、策略配置全部保存在本地 PocketBase 数据目录的 SQLite 文件中，**不在前端代码里**。
+- Cloudflare 版的上游和策略保存在 D1，本地版保存在 PocketBase 的 SQLite 数据目录。前端代码不包含真实密钥。
 - 本仓库已忽略 `pb_data/`、`node_modules/`、`dist/`、日志与本地环境文件；请勿把数据库文件提交到公开仓库（其中含上游密钥明文）。
 - 网关密钥只用于本地/内网，请勿暴露到公网；如需公网访问，建议置于 HTTPS 反向代理之后。
 
 ## 说明
 
-- **Cloudflare 版**的流式响应是真流式：上游每吐一块就转给调用方，首字延迟与直连上游一致。
+- **Cloudflare 版**的流式响应逐块转发；首字延迟还取决于网络、调度、故障转移和上游。
 - **本地 PocketBase 版**为兼容实现：上游完整返回后再按 SSE 格式输出，格式与体验一致，但首字延迟取决于上游。
 - 未知模型名会回落到默认链路（`auto`），方便 agent 随便填写模型名。
 - 附件上传在 Cloudflare 上依赖 R2；未绑定 R2 时上传接口会明确返回“未配置对象存储”，不影响文本调用。
@@ -197,14 +206,14 @@ server/
 # 1) 起假上游
 node server/mock-upstream.mjs 8798
 
-# 2) 起本地 Worker（本地 D1、本地静态资源）
-npx wrangler@4 dev -c wrangler.prod.toml --local --port 8787 --ip 127.0.0.1
+# 2) 起本地 Worker（独立测试 D1，先在项目根目录执行 pnpm build）
+npx wrangler@4 dev -c wrangler.toml --local --persist-to .wrangler/test --port 8787 --ip 127.0.0.1
 
-# 3) 灌测试数据（10 个假上游 + 9 条链路 + 网关密钥 sk-gw-test-key）
+# 3) 覆盖本地测试库，写入测试数据（10 个假上游 + 9 条链路 + 网关密钥 sk-gw-test-key）
 node seed-local.mjs
 
 # 4) 跑用例（403 边缘错误不中断、连续 10 次成功、流式、400 透传、全坏 503 + x-should-retry、
-#    全 429、同节点重试、超时切换、密钥轮询、round_robin / health_rr 轮询）
+#    429、超时切换、密钥轮询、中文上游、管理鉴权、复制权限、导入失败回滚等）
 node test-gateway.mjs
 ```
 

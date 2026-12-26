@@ -362,6 +362,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
     }
     function maskKey(k) {
       var s = String(k || "")
+      if (s.length <= 4) return "••••"
       if (s.length <= 8) return s.slice(0, 2) + "…" + s.slice(-2)
       return s.slice(0, 4) + "…" + s.slice(-4)
     }
@@ -570,7 +571,8 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         attempts++
         keysTriedThisNode++
 
-        if (!netErr && statusCode >= 200 && statusCode < 300) {
+        var htmlPage = !netErr && looksLikeHtml(respText)
+        if (!netErr && !htmlPage && statusCode >= 200 && statusCode < 300) {
           // 成功的这把：req_count +1、fail_count 归零
           keyRec.set("req_count", (Number(keyRec.get("req_count")) || 0) + 1)
           keyRec.set("fail_count", 0)
@@ -601,7 +603,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         // 请求本身的问题（400/404/413/422…）不是钥匙也不是上游的锅：不记失败、不封禁
         // 403 但响应是 HTML（Azure Application Gateway / WAF 错误页）= 上游入口层拦截：
         // 这是上游故障，换下一个节点并让节点冷却，绝不把 HTML 抛给调用方
-        var edgeBlocked = !netErr && statusCode === 403 && looksLikeHtml(respText)
+        var edgeBlocked = htmlPage && (statusCode === 403 || (statusCode >= 200 && statusCode < 300))
         var isAuthFault = statusCode === 401 || (statusCode === 403 && !edgeBlocked)
         var isClientFault = !netErr && !isAuthFault && !edgeBlocked && statusCode >= 400 && statusCode < 500 &&
           statusCode !== 429 && statusCode !== 408
@@ -630,6 +632,7 @@ routerAdd("POST", "/api/gw/v1/{path...}", function (e) {
         if (statusCode !== 429) allFaultsAreRateLimit = false
         lastErr = keyReason
         nodeKeyTries.push({ keyId: String(keyRec.id), masked: maskKey(keyVal), index: poolIndex, ok: false, status: statusCode, elapsedMs: keyMs, error: clip(keyReason, 160) })
+        if (edgeBlocked) break
       }
 
       if (nodeOk) break
@@ -1025,6 +1028,20 @@ routerAdd("GET", "/api/gw/state", function (e) {
   }
 })
 
+// 单机版仅允许本机请求、且浏览器 Origin 为本地管理台的复制操作。
+routerAdd("POST", "/api/gw/keys/{id}/copy", function (e) {
+  var origin = String(e.request.header.get("Origin") || "")
+  if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) ||
+      !/^(127\.0\.0\.1|::1)$/.test(e.remoteIP())) {
+    return e.json(403, { message: "仅支持在本机管理台内复制" })
+  }
+  var row = null
+  try { row = $app.findRecordById("gw_keys", e.request.pathValue("id")) } catch (_) {}
+  if (!row || !row.get("key")) return e.json(404, { message: "密钥不存在或已删除" })
+  e.response.header().set("Cache-Control", "private, no-store")
+  return e.json(200, { key: String(row.get("key")) })
+})
+
 // ---------------- GET /api/gw/keys（只回掩码） ----------------
 routerAdd("GET", "/api/gw/keys", function (e) {
   try {
@@ -1034,6 +1051,7 @@ routerAdd("GET", "/api/gw/keys", function (e) {
 
     function mask(k) {
       var s = String(k || "")
+      if (s.length <= 4) return "••••"
       if (s.length <= 8) return s.slice(0, 2) + "…" + s.slice(-2)
       return s.slice(0, 4) + "…" + s.slice(-4)
     }
@@ -1053,7 +1071,7 @@ routerAdd("GET", "/api/gw/keys", function (e) {
         originId: originId,
         originName: nameMap[originId] || "未知上游",
         masked: mask(r.get("key")),
-        label: r.get("label") || "",
+        label: r.get("label") === r.get("key") ? "" : r.get("label") || "",
         enabled: r.get("enabled") !== false,
         req_count: Number(r.get("req_count")) || 0,
         fail_count: Number(r.get("fail_count")) || 0,
@@ -1072,6 +1090,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
   function nowMs() { return new Date().getTime() }
   function maskKey(k) {
     var s = String(k || "")
+    if (s.length <= 4) return "••••"
     if (s.length <= 8) return s.slice(0, 2) + "…" + s.slice(-2)
     return s.slice(0, 4) + "…" + s.slice(-4)
   }
@@ -1203,7 +1222,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
             if (mid) keyModels.push(mid)
           }
         }
-        if (statusCode < 200 || statusCode >= 300) {
+        if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
           var bodyText = ""
           try { bodyText = String(res.raw || "") } catch (_) {}
           errText = "HTTP " + statusCode + " " + clip(errMsgOf(bodyText), 160)
@@ -1265,6 +1284,7 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
   function nowMs() { return new Date().getTime() }
   function maskKey(k) {
     var s = String(k || "")
+    if (s.length <= 4) return "••••"
     if (s.length <= 8) return s.slice(0, 2) + "…" + s.slice(-2)
     return s.slice(0, 4) + "…" + s.slice(-4)
   }
@@ -1389,7 +1409,7 @@ routerAdd("POST", "/api/gw/nodes/{id}/probe", function (e) {
           timeout: timeoutSec,
         })
         statusCode = Number(res.statusCode) || 0
-        if (statusCode < 200 || statusCode >= 300) {
+        if (statusCode < 200 || statusCode >= 300 || looksLikeHtml(String(res.raw || ""))) {
           var bodyText = ""
           try { bodyText = String(res.raw || "") } catch (_) {}
           errText = "HTTP " + statusCode + " " + clip(errMsgOf(bodyText), 160)
@@ -1962,7 +1982,8 @@ routerAdd("POST", "/api/gw/test", function (e) {
         attempts++
         keysTriedThisNode++
 
-        var hopOk = !netErr && statusCode >= 200 && statusCode < 300
+        var htmlPage = !netErr && looksLikeHtml(respText)
+        var hopOk = !netErr && !htmlPage && statusCode >= 200 && statusCode < 300
         if (hopOk) {
           var hopContent = ""
           if (wantStream && respText.indexOf("data:") >= 0) hopContent = sseToText(respText)
@@ -1999,7 +2020,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
         // 请求本身的问题（400/404/413/422…）不是钥匙也不是上游的锅：不记失败、不封禁
         // 403 但响应是 HTML（Azure Application Gateway / WAF 错误页）= 上游入口层拦截：
         // 这是上游故障，换下一个节点并让节点冷却，绝不把 HTML 抛给调用方
-        var edgeBlocked = !netErr && statusCode === 403 && looksLikeHtml(respText)
+        var edgeBlocked = htmlPage && (statusCode === 403 || (statusCode >= 200 && statusCode < 300))
         var isAuthFault = statusCode === 401 || (statusCode === 403 && !edgeBlocked)
         var isClientFault = !netErr && !isAuthFault && !edgeBlocked && statusCode >= 400 && statusCode < 500 &&
           statusCode !== 429 && statusCode !== 408
@@ -2026,6 +2047,7 @@ routerAdd("POST", "/api/gw/test", function (e) {
           node: nodeModel, nodeId: String(node.id), origin: originName, keyIndex: poolIndex,
           ok: false, status: statusCode, elapsedMs: hopMs, skipped: false, error: reason,
         })
+        if (edgeBlocked) break
       }
 
       if (nodeOk) break

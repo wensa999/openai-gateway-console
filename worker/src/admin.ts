@@ -2,9 +2,15 @@
 import {
   all,
   boolOf,
-  countLogsToday,
+  dedupeNodes,
   first,
   getSettings,
+  localDayStartMs,
+  mapChain,
+  mapKey,
+  mapNode,
+  mapOrigin,
+  mapSettings,
   listChains,
   listKeys,
   listNodes,
@@ -12,8 +18,8 @@ import {
   patchSettings,
   run,
 } from "./store"
-import type { Env } from "./types"
-import { fail, json, newId, nowIso, parseMs } from "./util"
+import type { Env, KeyRow, OriginRow } from "./types"
+import { fail, json, maskKey, newId, nowIso, parseMs } from "./util"
 
 const JSON_FIELDS: Record<string, string[]> = {
   gw_origins: ["headers"],
@@ -71,6 +77,11 @@ const FIELD_WHITELIST: Record<string, string[]> = {
 
 function serialize(name: string, row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...row }
+  if (name === "gw_keys") {
+    out.masked = maskKey(out.key)
+    if (out.label === out.key) out.label = ""
+    delete out.key
+  }
   for (const field of JSON_FIELDS[name] || []) {
     try {
       out[field] = row[field] ? JSON.parse(String(row[field])) : name === "gw_origins" ? {} : null
@@ -101,26 +112,43 @@ function normalizeValue(field: string, value: unknown, name: string): unknown {
   return value === undefined || value === null ? "" : String(value)
 }
 
-export async function getState(env: Env, chainId: string, tzOffsetRaw?: string | number | null): Promise<Response> {
+export async function getState(
+  env: Env, chainId: string, tzOffsetRaw: string | number | null, view: "state" | "full" | "live" = "state",
+): Promise<Response> {
   try {
-    const tzOffset = Number(tzOffsetRaw) || 0
-    const origins = await listOrigins(env)
-    const allKeys = await listKeys(env)
+    const db = env.DB
+    const start = new Date(localDayStartMs(Date.now(), Number(tzOffsetRaw))).toISOString()
+    // 配置只在初次加载、手动刷新时返回；轮询共用节点、上游和密钥快照。
+    const [upstreams, keys, nodeRows, counts, counters, chainRows, settings] = await db.batch<Record<string, unknown>>([
+      db.prepare("SELECT * FROM origins ORDER BY sort, rowid"),
+      db.prepare("SELECT * FROM keys ORDER BY rowid"),
+      db.prepare("SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid"),
+      db.prepare("SELECT COUNT(*) AS n FROM logs WHERE created >= ?").bind(start),
+      db.prepare("SELECT key, value FROM counters WHERE key LIKE 'rrkey:%'"),
+      ...(view === "full" ? [
+        db.prepare("SELECT * FROM chains ORDER BY sort, rowid"),
+        db.prepare("SELECT * FROM settings WHERE id = 'default'"),
+      ] : []),
+    ])
+    const origins = upstreams.results.map(mapOrigin)
+    const allKeys = keys.results.map(mapKey)
+    const chains = chainRows?.results.map(mapChain) ?? []
+    if (view === "full" && !chains.some((chain) => chain.id === chainId)) chainId = chains[0]?.id || ""
+    const ticks = new Map(counters.results.map((r) => [String(r.key).slice(6), Number(r.value)]))
     const keysByOrigin: Record<string, typeof allKeys> = {}
     for (const key of allKeys) {
       if (!keysByOrigin[key.origin]) keysByOrigin[key.origin] = []
       keysByOrigin[key.origin].push(key)
     }
 
-    const allNodes = await listNodes(env)
+    const allNodes = dedupeNodes(nodeRows.results.map(mapNode))
     const originNodeCountMap: Record<string, number> = {}
     for (const n of allNodes) originNodeCountMap[n.origin] = (originNodeCountMap[n.origin] || 0) + 1
 
     const originOut = origins.map((o) => {
       const list = keysByOrigin[o.id] || []
       const enabledList = list.filter((k) => k.enabled)
-      const usedTotal = list.reduce((sum, k) => sum + (k.req_count || 0), 0)
-      const cursorIndex = enabledList.length ? usedTotal % enabledList.length : 0
+      const cursorIndex = enabledList.length ? (ticks.get(o.id) ?? 0) % enabledList.length : 0
       return {
         id: o.id,
         originName: o.name,
@@ -133,18 +161,10 @@ export async function getState(env: Env, chainId: string, tzOffsetRaw?: string |
         cursorIndex,
       }
     })
-    const cursors = origins.map((o) => {
-      const list = keysByOrigin[o.id] || []
-      const enabledList = list.filter((k) => k.enabled)
-      const usedTotal = list.reduce((sum, k) => sum + (k.req_count || 0), 0)
-      return {
-        originId: o.id,
-        originName: o.name,
-        keyCount: enabledList.length,
-        nodeCount: originNodeCountMap[o.id] || 0,
-        cursorIndex: enabledList.length ? usedTotal % enabledList.length : 0,
-      }
-    })
+    const cursors = originOut.map((o) => ({
+      id: o.id, originId: o.id, originName: o.originName, keyCount: o.enabledKeyCount,
+      nodeCount: o.nodeCount, cursorIndex: o.cursorIndex,
+    }))
 
     const originNameMap: Record<string, string> = {}
     const originEnabledMap: Record<string, boolean> = {}
@@ -166,7 +186,7 @@ export async function getState(env: Env, chainId: string, tzOffsetRaw?: string |
       const isBanned = untilMs > now1
       const coolUntilMs = parseMs(node.cooldown_until)
       const isCooling = !isBanned && coolUntilMs > now1
-      const originEnabled = originEnabledMap[node.origin] !== false
+      const originEnabled = originEnabledMap[node.origin] === true
       const keyCount = originKeyCountMap[node.origin] || 0
       const hasKey = keyCount > 0
       if (node.enabled && originEnabled && !hasKey) noKey++
@@ -207,10 +227,11 @@ export async function getState(env: Env, chainId: string, tzOffsetRaw?: string |
       }
     })
 
-    const todayRequests = await countLogsToday(env, tzOffset)
+    const todayRequests = Number(counts.results[0]?.n ?? 0)
     return json({
       nodes: nodeOut,
-      origins: originOut,
+      ...(view === "state" ? { origins: originOut } : { keys: maskedKeys(allKeys, origins) }),
+      ...(view === "full" ? { origins, chains, settings: mapSettings(settings.results[0] ?? {}), chainId } : {}),
       cursors,
       summary: { available, cooling, banned, noKey, todayRequests },
       serverTime: nowIso(),
@@ -220,32 +241,29 @@ export async function getState(env: Env, chainId: string, tzOffsetRaw?: string |
   }
 }
 
+function maskedKeys(rows: KeyRow[], origins: OriginRow[]) {
+  const names = new Map(origins.map((origin) => [origin.id, origin.name]))
+  return rows.map(({ key, origin, ...rest }) => ({
+    ...rest, label: rest.label === key ? "" : rest.label,
+    originId: origin, originName: names.get(origin) || "未知上游", masked: maskKey(key),
+  }))
+}
+
 export async function getKeysMasked(env: Env): Promise<Response> {
   try {
-    const rows = await listKeys(env)
-    const origins = await listOrigins(env)
-    const nameMap: Record<string, string> = {}
-    for (const o of origins) nameMap[o.id] = o.name
-    const items = rows.map((r) => ({
-      id: r.id,
-      originId: r.origin,
-      originName: nameMap[r.origin] || "未知上游",
-      masked: maskOf(r.key),
-      label: r.label,
-      enabled: r.enabled,
-      req_count: r.req_count,
-      fail_count: r.fail_count,
-      last_used: r.last_used,
-    }))
-    return json({ items })
+    const [rows, origins] = await Promise.all([listKeys(env), listOrigins(env)])
+    return json({ items: maskedKeys(rows, origins) })
   } catch (outerErr) {
     return fail(500, String((outerErr as Error)?.message || outerErr), { error: "keys_failed" })
   }
 }
 
-function maskOf(key: string): string {
-  if (key.length <= 8) return key.slice(0, 2) + "…" + key.slice(-2)
-  return key.slice(0, 4) + "…" + key.slice(-4)
+export async function copyUpstreamKey(env: Env, id: string): Promise<Response> {
+  const row = await first<{ key: string }>(env.DB, "SELECT key FROM keys WHERE id = ?", id)
+  if (!row?.key) return fail(404, "密钥不存在或已删除")
+  return Response.json({ key: row.key }, {
+    headers: { "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
+  })
 }
 
 export async function getSettingsResponse(env: Env): Promise<Response> {
@@ -258,12 +276,8 @@ export async function getSettingsResponse(env: Env): Promise<Response> {
 
 export async function patchSettingsResponse(request: Request, env: Env): Promise<Response> {
   try {
-    let body: Record<string, unknown> = {}
-    try {
-      body = (await request.json()) as Record<string, unknown>
-    } catch {
-      body = {}
-    }
+    const body = await request.json<Record<string, unknown>>().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail(400, "无效的设置参数")
     return json(await patchSettings(env, body))
   } catch (outerErr) {
     return fail(500, String((outerErr as Error)?.message || outerErr), { error: "settings_failed" })
@@ -298,6 +312,7 @@ export async function exportConfig(env: Env): Promise<Response> {
       name: c.name,
       alias: c.alias,
       sort: c.sort,
+      enabled: c.enabled,
       nodes: nodes
         .filter((n) => n.chain_id === c.id)
         .map((n) => ({
@@ -305,6 +320,7 @@ export async function exportConfig(env: Env): Promise<Response> {
           model: n.model,
           position: n.position,
           enabled: n.enabled,
+          vision: n.vision,
           weight: n.weight,
         })),
     }))
@@ -340,25 +356,22 @@ export async function exportConfig(env: Env): Promise<Response> {
 
 export async function importConfig(request: Request, env: Env): Promise<Response> {
   try {
-    let body: Record<string, any> = {}
-    try {
-      body = (await request.json()) as Record<string, any>
-    } catch {
-      body = {}
-    }
-    if (!body || !body.origins) {
-      return fail(400, "配置文件格式不正确", { error: "bad_payload" })
+    const body = await request.json<{
+      origins?: unknown[]; chains?: unknown[]; settings?: Record<string, unknown>
+    }>().catch(() => null)
+    if (!body || !Array.isArray(body.origins) || !Array.isArray(body.chains) ||
+        !body.settings || typeof body.settings !== "object" || Array.isArray(body.settings)) {
+      return fail(400, "配置文件格式不正确，原配置未更改", { error: "bad_payload" })
     }
 
-    await run(env.DB, "DELETE FROM chain_nodes")
-    await run(env.DB, "DELETE FROM keys")
-    await run(env.DB, "DELETE FROM chains")
-    await run(env.DB, "DELETE FROM origins")
-    await run(env.DB, "DELETE FROM settings")
-
-    const st = body.settings || {}
-    await run(
-      env.DB,
+    // 验证、构建所有语句后再执行，D1 batch 任一步出错都会回滚，避免导入中断留下空库。
+    const statements: D1PreparedStatement[] = []
+    const queue = (sql: string, ...args: unknown[]) => statements.push(env.DB.prepare(sql).bind(...args))
+    for (const table of ["chain_nodes", "keys", "chains", "origins", "settings", "counters"]) {
+      queue(`DELETE FROM ${table}`)
+    }
+    const st = body.settings
+    queue(
       `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
         cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key,
         routing_mode, request_budget_sec, retry_same_node, stream_idle_sec)
@@ -381,14 +394,17 @@ export async function importConfig(request: Request, env: Env): Promise<Response
       Number(st.stream_idle_sec) || 90,
     )
 
-    const nameToId: Record<string, string> = {}
-    const origins = Array.isArray(body.origins) ? body.origins : []
+    const nameToId = new Map<string, string>()
+    const origins = body.origins
     for (let i = 0; i < origins.length; i++) {
-      const o = origins[i] || {}
+      const o = origins[i] as Record<string, unknown> | null
+      if (!o || typeof o.name !== "string" || !o.name.trim() || typeof o.base_url !== "string" ||
+          !/^https?:\/\//i.test(o.base_url) || nameToId.has(o.name) || !Array.isArray(o.keys)) {
+        return fail(400, `第 ${i + 1} 个上游配置不完整或名称重复`)
+      }
       const id = newId()
-      nameToId[String(o.name || "")] = id
-      await run(
-        env.DB,
+      nameToId.set(o.name, id)
+      queue(
         "INSERT INTO origins (id, name, base_url, headers, timeout_sec, enabled, sort) VALUES (?, ?, ?, ?, ?, ?, ?)",
         id,
         String(o.name || "上游"),
@@ -398,10 +414,9 @@ export async function importConfig(request: Request, env: Env): Promise<Response
         o.enabled === false ? 0 : 1,
         Number(o.sort ?? i),
       )
-      const okeys = Array.isArray(o.keys) ? o.keys : []
-      for (const k of okeys) {
-        await run(
-          env.DB,
+      for (const k of o.keys) {
+        if (typeof k?.key !== "string" || !k.key.trim()) return fail(400, "上游密钥格式错误")
+        queue(
           "INSERT INTO keys (id, origin, key, label, enabled, req_count, fail_count, last_used) VALUES (?, ?, ?, ?, ?, ?, 0, '')",
           newId(),
           id,
@@ -413,39 +428,40 @@ export async function importConfig(request: Request, env: Env): Promise<Response
       }
     }
 
-    const chains = Array.isArray(body.chains) ? body.chains : []
+    const chains = body.chains
     for (let c = 0; c < chains.length; c++) {
-      const chain = chains[c] || {}
+      const chain = chains[c] as Record<string, unknown> | null
+      if (!chain || typeof chain.name !== "string" || !chain.name.trim() || !Array.isArray(chain.nodes)) return fail(400, `第 ${c + 1} 条链路格式错误`)
       const chainId = newId()
-      await run(
-        env.DB,
-        "INSERT INTO chains (id, name, alias, sort, enabled) VALUES (?, ?, ?, ?, 1)",
+      queue(
+        "INSERT INTO chains (id, name, alias, sort, enabled) VALUES (?, ?, ?, ?, ?)",
         chainId,
         String(chain.name || "默认链路"),
         String(chain.alias || (c === 0 ? "auto" : "")),
         Number(chain.sort ?? c),
+        chain.enabled === false ? 0 : 1,
       )
-      const cnodes = Array.isArray(chain.nodes) ? chain.nodes : []
-      for (let n = 0; n < cnodes.length; n++) {
-        const node = cnodes[n] || {}
-        const originId = nameToId[String(node.origin_name || "")]
-        if (!originId) continue
-        await run(
-          env.DB,
+      for (let n = 0; n < chain.nodes.length; n++) {
+        const node = chain.nodes[n] || {}
+        const originId = nameToId.get(node.origin_name)
+        if (!originId || !node.model) return fail(400, "节点缺少有效的上游或模型")
+        queue(
           `INSERT INTO chain_nodes (id, chain_id, origin, model, position, enabled, vision, weight,
             fail_count, ban_count, ok_count, fail_total, last_error, banned_until)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, 0, 0, 0, '', '')`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, '', '')`,
           newId(),
           chainId,
           originId,
           String(node.model || ""),
           Number(node.position ?? n),
           node.enabled === false ? 0 : 1,
+          node.vision === false ? 0 : 1,
           Number(node.weight) > 0 ? Number(node.weight) : 1,
         )
       }
     }
 
+    await env.DB.batch(statements)
     return json({ ok: true, origins: origins.length, chains: chains.length })
   } catch (outerErr) {
     return fail(500, String((outerErr as Error)?.message || outerErr), { error: "import_failed" })
@@ -504,36 +520,26 @@ export async function collectionCreate(name: string, request: Request, env: Env)
   const meta = TABLES[name]
   if (!meta || name === "gw_logs") return fail(404, "未知集合")
   try {
-    let body: Record<string, unknown> = {}
-    try {
-      body = (await request.json()) as Record<string, unknown>
-    } catch {
-      body = {}
-    }
+    const body = await request.json<Record<string, unknown>>().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail(400, "无效的创建参数")
+    if (name === "gw_keys" && (typeof body.key !== "string" || !body.key.trim() || !body.origin)) return fail(400, "缺少密钥或所属上游")
+    if (name === "gw_origins" && (!body.name || !/^https?:\/\//i.test(String(body.base_url)))) return fail(400, "请填写上游名称与有效地址")
     if (name === "gw_chain_nodes") {
       const chainId = String(body.chain_id || "")
       const origin = String(body.origin || "")
       const model = String(body.model || "").trim()
-      if (chainId && origin && model) {
-        const dup = await first(
-          env.DB,
-          "SELECT id FROM chain_nodes WHERE chain_id = ? AND origin = ? AND model = ? LIMIT 1",
-          chainId,
-          origin,
-          model,
-        )
-        if (dup) {
-          return fail(409, "这个模型已经在这条链路的该上游里了，不用重复添加", { error: "duplicate_node" })
-        }
-      }
+      if (!chainId || !origin || !model) return fail(400, "缺少链路、上游或模型名")
+      body.model = model
+      const dup = await first(env.DB,
+        "SELECT id FROM chain_nodes WHERE chain_id = ? AND origin = ? AND model = ? LIMIT 1",
+        chainId, origin, model)
+      if (dup) return fail(409, "这个模型已经在这条链路的该上游里了，不用重复添加", { error: "duplicate_node" })
     }
     const fields = FIELD_WHITELIST[name] || []
     const cols: string[] = []
     const args: unknown[] = []
     if (name === "gw_settings") {
-      const current = await getSettings(env)
-      await patchSettings(env, body)
-      return json(await getSettings(env))
+      return json(await patchSettings(env, body))
     }
     for (const field of fields) {
       if (!(field in body)) continue
@@ -587,16 +593,9 @@ export async function collectionUpdate(name: string, id: string, request: Reques
   const meta = TABLES[name]
   if (!meta || name === "gw_logs") return fail(404, "未知集合")
   try {
-    let body: Record<string, unknown> = {}
-    try {
-      body = (await request.json()) as Record<string, unknown>
-    } catch {
-      body = {}
-    }
-    if (name === "gw_settings") {
-      await patchSettings(env, body)
-      return json(await getSettings(env))
-    }
+    const body = await request.json<Record<string, unknown>>().catch(() => null)
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail(400, "无效的更新参数")
+    if (name === "gw_settings") return json(await patchSettings(env, body))
     const sets: string[] = []
     const args: unknown[] = []
     for (const field of FIELD_WHITELIST[name] || []) {
@@ -619,18 +618,18 @@ export async function collectionDelete(name: string, id: string, env: Env): Prom
   const meta = TABLES[name]
   if (!meta || name === "gw_logs") return fail(404, "未知集合")
   try {
+    const db = env.DB
+    const deletes: D1PreparedStatement[] = []
     if (name === "gw_origins") {
-      await run(env.DB, "DELETE FROM keys WHERE origin = ?", id)
-      await run(env.DB, "DELETE FROM chain_nodes WHERE origin = ?", id)
+      deletes.push(db.prepare("DELETE FROM keys WHERE origin = ?").bind(id),
+        db.prepare("DELETE FROM chain_nodes WHERE origin = ?").bind(id),
+        db.prepare("DELETE FROM counters WHERE key = ?").bind("rrkey:" + id))
+    } else if (name === "gw_chains") {
+      deletes.push(db.prepare("DELETE FROM chain_nodes WHERE chain_id = ?").bind(id),
+        db.prepare("DELETE FROM counters WHERE key = ?").bind("rr:" + id))
     }
-    if (name === "gw_chains") {
-      await run(env.DB, "DELETE FROM chain_nodes WHERE chain_id = ?", id)
-    }
-    if (name === "gw_settings") {
-      await run(env.DB, "DELETE FROM settings WHERE id = ?", id)
-    } else {
-      await run(env.DB, `DELETE FROM ${meta.table} WHERE id = ?`, id)
-    }
+    deletes.push(db.prepare(`DELETE FROM ${meta.table} WHERE id = ?`).bind(id))
+    await db.batch(deletes)
     return json({ ok: true })
   } catch (outerErr) {
     return fail(500, String((outerErr as Error)?.message || outerErr), { error: "delete_failed" })

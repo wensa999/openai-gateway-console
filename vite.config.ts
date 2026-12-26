@@ -13,7 +13,7 @@ import _traverse from '@babel/traverse'
 import MagicString from 'magic-string'
 
 // @babel/traverse 在不同 bundler 下 ESM/CJS interop 形态不一致, 兜底取 default.
-const traverse = ((_traverse as any).default ?? _traverse) as typeof _traverse
+const traverse = (_traverse as { default?: typeof _traverse }).default ?? _traverse
 
 // rh-visual-edit: 独立 Vite plugin, 给每个 JSX 元素加 data-rh-src="<rel>:<line>:<col>".
 // 不依赖 @vitejs/plugin-react 的 babel hook (plugin-react v6+ 已切到 oxc, 不再接受 babel 选项).
@@ -26,7 +26,7 @@ function rhSourcePlugin() {
       const cleanId = id.split('?')[0]
       if (!/\.(jsx|tsx)$/.test(cleanId)) return null
       if (cleanId.includes('/node_modules/')) return null
-      let ast: any
+      let ast: ReturnType<typeof babelParse>
       try {
         ast = babelParse(code, {
           sourceType: 'module',
@@ -41,12 +41,12 @@ function rhSourcePlugin() {
       const filename = rel.replace(/\\/g, '/')
       const ms = new MagicString(code)
       traverse(ast, {
-        JSXOpeningElement(p: any) {
+        JSXOpeningElement(p) {
           const node = p.node
           const loc = node.loc
           if (!loc) return
           const exists = node.attributes.some(
-            (a: any) => a.type === 'JSXAttribute' && a.name && a.name.name === 'data-rh-src',
+            (a) => a.type === 'JSXAttribute' && a.name.name === 'data-rh-src',
           )
           if (exists) return
           const nameNode = node.name

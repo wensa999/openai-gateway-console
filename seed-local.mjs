@@ -1,6 +1,7 @@
-// 本地回归：往 wrangler dev 的本地 D1 里灌测试数据（6 个假上游 + 一条链路 + 网关密钥）
+// 本地回归：覆盖 wrangler dev 的本地 D1 测试数据，勿指向实际数据库。
 // 用法：node seed-local.mjs
 const BASE = process.env.GW_BASE || "http://127.0.0.1:8787"
+if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(BASE).hostname)) throw new Error("只允许初始化本机测试库")
 const ADMIN = "test-admin-dev"
 const MOCK = "http://127.0.0.1:8798"
 
@@ -62,8 +63,8 @@ for (let i = 0; i < origins.length; i++) {
     continue
   }
   originId[o.name] = id
-  for (const k of o.keys) {
-    await api("POST", "/api/gw_keys", { origin: id, key: k, label: k, enabled: true })
+  for (const [index, k] of o.keys.entries()) {
+    await api("POST", "/api/gw_keys", { origin: id, key: k, label: `key-${index + 1}`, enabled: true })
   }
 }
 console.log("origins:", JSON.stringify(originId))
@@ -166,4 +167,5 @@ const st = await api("PATCH", "/api/gw/settings", {
   key_rotation: true,
   stream_enabled: true,
 })
-console.log("settings:", JSON.stringify(st.data).slice(0, 300))
+console.log("settings:", st.status, st.data?.routing_mode)
+if (st.status !== 200) throw new Error("测试数据初始化失败")

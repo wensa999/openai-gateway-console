@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { adminHeaders, getAdminToken } from "@/lib/adminAuth"
-import { getPocketBaseUrl } from "@/lib/pb"
+import { adminHeaders, clearAdminToken } from "@/lib/adminAuth"
+import { ApiError, dashboardPath, getPocketBaseUrl, request } from "@/lib/gatewayApi"
 
 export type OriginRow = {
   id: string
@@ -313,30 +313,26 @@ function effectiveStatusOf(node: NodeState, now: number): NodeStatus {
   return "healthy"
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers)
-  if (!headers.has("content-type")) headers.set("content-type", "application/json")
-  const token = getAdminToken()
-  if (token) headers.set("x-admin-token", token)
-  const res = await fetch(`${getPocketBaseUrl()}${path}`, {
-    ...init,
-    headers,
-  })
-  const rawText = await res.text()
-  let parsed: unknown = null
-  try {
-    parsed = rawText ? JSON.parse(rawText) : null
-  } catch {
-    parsed = rawText
-  }
-  if (!res.ok) {
-    const msg =
-      parsed && typeof parsed === "object" && "message" in parsed
-        ? String((parsed as { message?: string }).message)
-        : `请求失败（${res.status}）`
-    throw new Error(msg)
-  }
-  return parsed as T
+type LiveState = {
+  nodes: NodeState[]
+  keys: KeyRow[]
+  cursors: Array<OriginLive & { originId?: string }>
+  summary: Summary
+}
+
+export type Dashboard = LiveState & {
+  chainId: string
+  chains: ChainRow[]
+  origins: OriginRow[]
+  settings: Settings
+}
+
+async function legacyLive(chainId: string): Promise<LiveState> {
+  const [state, keys] = await Promise.all([
+    request<LiveState>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}&tz_offset=${-new Date().getTimezoneOffset()}`),
+    request<{ items: KeyRow[] }>("/api/gw/keys"),
+  ])
+  return { ...state, keys: keys.items }
 }
 
 function normalizeSettings(row: Partial<Settings> | null | undefined): Settings {
@@ -363,22 +359,25 @@ function normalizeSettings(row: Partial<Settings> | null | undefined): Settings 
   return normalized
 }
 
-export function useHome() {
-  const [origins, setOrigins] = useState<OriginRow[]>([])
-  const [keyRows, setKeyRows] = useState<KeyRow[]>([])
-  const [chains, setChains] = useState<ChainRow[]>([])
-  const [activeChainId, setActiveChainId] = useState("")
-  const [nodes, setNodes] = useState<NodeState[]>([])
-  const [liveOrigins, setLiveOrigins] = useState<OriginLive[]>([])
-  const [summary, setSummary] = useState<Summary>({ available: 0, cooling: 0, banned: 0, todayRequests: 0 })
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
+export function useHome(initial: Dashboard | null) {
+  const legacy = initial === null
+  const [origins, setOrigins] = useState<OriginRow[]>(initial?.origins ?? [])
+  const [keyRows, setKeyRows] = useState<KeyRow[]>(initial?.keys ?? [])
+  const [chains, setChains] = useState<ChainRow[]>(initial?.chains ?? [])
+  const [activeChainId, selectChain] = useState(initial?.chainId ?? "")
+  const [nodes, setNodes] = useState<NodeState[]>(initial?.nodes ?? [])
+  const [liveOrigins, setLiveOrigins] = useState<OriginLive[]>(initial?.cursors ?? [])
+  const [summary, setSummary] = useState<Summary>(initial?.summary ?? { available: 0, cooling: 0, banned: 0, todayRequests: 0 })
+  const [settings, setSettings] = useState<Settings>(() => normalizeSettings(initial?.settings))
+  const [syncError, setSyncError] = useState("")
+  const [lastSync, setLastSync] = useState(() => initial ? Date.now() : 0)
   const [logHistory, setLogHistory] = useState<LogRow[]>([])
   const [testJumps, setTestJumps] = useState<TestJump[]>([])
   const [testContent, setTestContent] = useState("")
   const [testMessage, setTestMessage] = useState("")
   const [testElapsed, setTestElapsed] = useState(0)
   const [testing, setTesting] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(!initial?.chainId)
   const [probingId, setProbingId] = useState("")
   const [probeResults, setProbeResults] = useState<Record<string, ProbeResult>>({})
   const [nodeProbingId, setNodeProbingId] = useState("")
@@ -394,10 +393,12 @@ export function useHome() {
   const [testStream, setTestStream] = useState(false)
   const [replaying, setReplaying] = useState(false)
 
-  const settingsRef = useRef(settings)
-  settingsRef.current = settings
+  const saves = useRef(Promise.resolve())
   const chainRef = useRef(activeChainId)
-  chainRef.current = activeChainId
+  const liveSequence = useRef(0)
+  const configSequence = useRef(0)
+  const refreshing = useRef(false)
+  const polling = useRef(false)
   const replayToken = useRef(0)
 
   // 页面展示的唯一数据源：原始节点 + 本地时钟，避免「服务器摘要」和「节点卡片」两套口径
@@ -442,9 +443,13 @@ export function useHome() {
     setNotice({ kind, text })
   }, [])
 
-  const loadKeys = useCallback(async () => {
-    const data = await request<{ items: KeyRow[] }>("/api/gw/keys")
-    setKeyRows(data.items || [])
+  const reportSyncFailure = useCallback((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      clearAdminToken()
+      window.location.reload()
+      return
+    }
+    setSyncError(err instanceof Error ? err.message : "状态刷新失败")
   }, [])
 
   const loadLogs = useCallback(async () => {
@@ -452,96 +457,128 @@ export function useHome() {
       const data = await request<{ items: LogRow[] }>("/api/gw_logs")
       setLogHistory(data.items || [])
     } catch {
-      setLogHistory([])
-    }
-  }, [])
-
-  const refreshState = useCallback(async (chainId: string) => {
-    if (!chainId) return
-    try {
-      const tzOffset = -new Date().getTimezoneOffset()
-      const data = await request<{
-        nodes: NodeState[]
-        origins: OriginLive[]
-        cursors: OriginLive[]
-        summary: Summary
-      }>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}&tz_offset=${tzOffset}`)
-      setNodes(data.nodes || [])
-      setLiveOrigins(data.cursors || data.origins || [])
-      setSummary(data.summary || { available: 0, cooling: 0, banned: 0, todayRequests: 0 })
-      setClock(new Date().getTime())
-    } catch (err) {
-      flash("error", err instanceof Error ? err.message : "状态刷新失败")
+      flash("error", "日志加载失败，请稍后重试")
     }
   }, [flash])
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [originRes, chainRes, settingRes, keyRes] = await Promise.all([
-        request<{ items: OriginRow[] }>("/api/gw_origins"),
-        request<{ items: ChainRow[] }>("/api/gw_chains"),
-        request<{ items: Settings[] }>("/api/gw_settings"),
-        request<{ items: KeyRow[] }>("/api/gw/keys"),
-      ])
-      let chainList = chainRes.items || []
-      if (!chainList.length) {
-        const created = await request<ChainRow>("/api/gw_chains", {
-          method: "POST",
-          body: JSON.stringify({ name: "默认链路", sort: 0, enabled: true }),
-        })
-        chainList = [created]
-      }
-      let current = (settingRes.items || [])[0]
-      if (!current) {
-        current = await request<Settings>("/api/gw_settings", {
-          method: "POST",
-          body: JSON.stringify(DEFAULT_SETTINGS),
-        })
-      }
-      setOrigins(originRes.items || [])
-      setChains(chainList)
-      setKeyRows(keyRes.items || [])
-      setSettings(normalizeSettings(current))
-      const nextChainId =
-        chainRef.current && chainList.some((c) => c.id === chainRef.current)
-          ? chainRef.current
-          : chainList[0].id
-      setActiveChainId(nextChainId)
-      // 手动「刷新」也要把实时状态、密钥计数和日志一起拉齐，避免面板之间数据不同步
-      await Promise.allSettled([refreshState(nextChainId), loadKeys(), loadLogs()])
-    } catch (err) {
-      flash("error", err instanceof Error ? err.message : "配置加载失败")
-    } finally {
-      setLoading(false)
+  const applyLive = useCallback((data: LiveState) => {
+    if (!data.summary || !Array.isArray(data.keys) || !Array.isArray(data.nodes) || !Array.isArray(data.cursors)) {
+      throw new Error("状态数据不完整，已保留上次结果")
     }
-  }, [flash, refreshState, loadKeys, loadLogs])
-
-  useEffect(() => {
-    void refreshAll()
-  }, [refreshAll])
-
-  useEffect(() => {
-    if (!activeChainId) return
-    void refreshState(activeChainId)
-    void loadLogs()
-  }, [activeChainId, refreshState, loadLogs])
-
-  useEffect(() => {
-    const tick = window.setInterval(() => setClock(new Date().getTime()), 1000)
-    return () => window.clearInterval(tick)
+    setNodes(data.nodes)
+    setKeyRows(data.keys)
+    setLiveOrigins(data.cursors.map((row) => ({ ...row, id: row.id || row.originId || "" })))
+    setSummary(data.summary)
+    setClock(Date.now())
+    setLastSync(Date.now())
+    setSyncError("")
   }, [])
 
-  useEffect(() => {
-    const poll = window.setInterval(() => {
-      if (chainRef.current) {
-        void refreshState(chainRef.current)
-        // 密钥使用次数 / 失败次数和节点计数同源，必须一起刷新
-        void loadKeys()
+  const refreshState = useCallback(async (chainId: string) => {
+    if (!chainId || chainId !== chainRef.current) return
+    const id = ++liveSequence.current
+    try {
+      const data = legacy ? await legacyLive(chainId) : await request<LiveState>(dashboardPath(chainId, true))
+      if (id === liveSequence.current && chainId === chainRef.current) applyLive(data)
+    } catch (err) {
+      if (id === liveSequence.current) reportSyncFailure(err)
+    }
+  }, [legacy, applyLive, reportSyncFailure])
+
+  const setActiveChainId = useCallback((id: string) => {
+    if (!id || chainRef.current === id) return
+    chainRef.current = id
+    selectChain(id)
+    setNodes([])
+    void refreshState(id)
+  }, [refreshState])
+
+  const refreshAll = useCallback(async (seed?: Dashboard) => {
+    if (refreshing.current) return false
+    refreshing.current = true
+    const liveId = ++liveSequence.current
+    const version = configSequence.current
+    const requested = chainRef.current
+    setLoading(true)
+    try {
+      await saves.current
+      let dashboard = seed
+      if (!legacy && !dashboard) dashboard = await request<Dashboard>(dashboardPath(requested))
+      let chainList: ChainRow[], upstreams: OriginRow[], current: Settings
+      if (dashboard) {
+        chainList = dashboard.chains
+        upstreams = dashboard.origins
+        current = dashboard.settings
+      } else {
+        const [originRes, chainRes, settingRes] = await Promise.all([
+          request<{ items: OriginRow[] }>("/api/gw_origins?perPage=200"),
+          request<{ items: ChainRow[] }>("/api/gw_chains?perPage=200"),
+          request<{ items: Settings[] }>("/api/gw_settings"),
+        ])
+        chainList = chainRes.items
+        upstreams = originRes.items
+        current = settingRes.items[0] ?? await request<Settings>("/api/gw_settings", {
+          method: "POST", body: JSON.stringify(DEFAULT_SETTINGS),
+        })
       }
-    }, 12000)
-    return () => window.clearInterval(poll)
-  }, [refreshState, loadKeys])
+      if (!Array.isArray(chainList) || !Array.isArray(upstreams) || !current) throw new Error("配置数据不完整")
+      if (!chainList.length) {
+        chainList = [await request<ChainRow>("/api/gw_chains", {
+          method: "POST", body: JSON.stringify({ name: "默认链路", alias: "auto", sort: 0, enabled: true }),
+        })]
+      }
+      if (requested !== chainRef.current) return false
+      const next = chainList.find((c) => c.id === requested)?.id ?? chainList[0].id
+      const live = dashboard ?? await legacyLive(next)
+      if (requested !== chainRef.current) return false
+      if (liveId === liveSequence.current) applyLive(live)
+      setOrigins(upstreams)
+      setChains(chainList)
+      if (version === configSequence.current) setSettings(normalizeSettings(current))
+      chainRef.current = next
+      selectChain(next)
+      return true
+    } catch (err) {
+      reportSyncFailure(err)
+      return false
+    } finally {
+      refreshing.current = false
+      setLoading(false)
+    }
+  }, [legacy, reportSyncFailure, applyLive])
+
+  useEffect(() => {
+    if (initial?.chainId) return
+    const timer = window.setTimeout(() => void refreshAll(initial ?? undefined), 0)
+    return () => window.clearTimeout(timer)
+  }, [initial, refreshAll])
+
+  const countdownActive = summary.banned > 0 || summary.cooling > 0
+  useEffect(() => {
+    if (!countdownActive) return
+    const tick = window.setInterval(() => { if (!document.hidden) setClock(Date.now()) }, 1000)
+    return () => window.clearInterval(tick)
+  }, [countdownActive])
+
+  useEffect(() => {
+    const poll = async () => {
+      if (document.hidden || !navigator.onLine || refreshing.current || polling.current) return
+      polling.current = true
+      try {
+        await refreshState(chainRef.current)
+      } finally {
+        polling.current = false
+      }
+    }
+    const timer = window.setInterval(poll, 12000)
+    document.addEventListener("visibilitychange", poll)
+    window.addEventListener("online", poll)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", poll)
+      window.removeEventListener("online", poll)
+    }
+  }, [refreshState])
 
   useEffect(() => {
     if (!notice) return
@@ -656,37 +693,27 @@ export function useHome() {
 
   const addKeys = useCallback(
     async (originId: string, rawText: string) => {
-      const lines = rawText
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
+      const lines = [...new Set(rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))]
       if (!lines.length) {
         flash("error", "没有识别到有效密钥")
-        return
+        return rawText
       }
-      try {
-        await Promise.all(
-          lines.map((line, index) =>
-            request("/api/gw_keys", {
-              method: "POST",
-              body: JSON.stringify({
-                origin: originId,
-                key: line,
-                label: `key-${index + 1}`,
-                enabled: true,
-                req_count: 0,
-                fail_count: 0,
-              }),
-            }),
-          ),
-        )
-        await loadKeys()
-        flash("ok", `已导入 ${lines.length} 把密钥`)
-      } catch (err) {
-        flash("error", err instanceof Error ? err.message : "密钥导入失败")
+      const failed: string[] = []
+      // 限制同时在途的写入，避免粘贴大量密钥时挤占浏览器连接。
+      for (let start = 0; start < lines.length; start += 4) {
+        const batch = lines.slice(start, start + 4)
+        const results = await Promise.allSettled(batch.map((key, i) => request("/api/gw_keys", {
+          method: "POST",
+          body: JSON.stringify({ origin: originId, key, label: `key-${start + i + 1}`, enabled: true }),
+        })))
+        results.forEach((r, i) => { if (r.status === "rejected") failed.push(batch[i]) })
       }
+      await refreshState(chainRef.current)
+      if (failed.length) flash("error", `已导入 ${lines.length - failed.length} 把密钥，${failed.length} 把失败，请核对后重试`)
+      else flash("ok", `已导入 ${lines.length} 把密钥`)
+      return failed.join("\n")
     },
-    [flash, loadKeys],
+    [flash, refreshState],
   )
 
   const toggleKey = useCallback(
@@ -883,7 +910,6 @@ export function useHome() {
         }
         const normalized: ProbeResult = { ...result, keys, summary, truncated: Boolean(result.truncated) }
         setProbeResults((prev) => ({ ...prev, [originId]: normalized }))
-        await loadKeys()
         if (chainRef.current) await refreshState(chainRef.current)
         if (!summary.total) {
           flash("error", "该上游没有启用的密钥，无法测活")
@@ -899,7 +925,7 @@ export function useHome() {
         setProbingId("")
       }
     },
-    [flash, loadKeys, refreshState],
+    [flash, refreshState],
   )
 
   const probeNode = useCallback(
@@ -917,7 +943,6 @@ export function useHome() {
         }
         const normalized: NodeProbeResult = { ...result, keys, summary, truncated: Boolean(result.truncated) }
         setNodeProbeResults((prev) => ({ ...prev, [nodeId]: normalized }))
-        await loadKeys()
         if (chainRef.current) await refreshState(chainRef.current)
         if (!summary.total) {
           flash("error", `${result.model} 所在上游没有启用的密钥`)
@@ -935,7 +960,7 @@ export function useHome() {
         setNodeProbingId("")
       }
     },
-    [flash, loadKeys, refreshState],
+    [flash, refreshState],
   )
 
   const createChain = useCallback(
@@ -955,7 +980,7 @@ export function useHome() {
         flash("error", err instanceof Error ? err.message : "创建链路失败")
       }
     },
-    [chains.length, flash],
+    [chains.length, flash, setActiveChainId],
   )
 
   const updateChainAlias = useCallback(
@@ -974,6 +999,8 @@ export function useHome() {
         await request(`/api/gw_chains/${chainId}`, { method: "PATCH", body: JSON.stringify({ alias }) })
         flash("ok", `链路别名已改为 ${alias}`)
       } catch (err) {
+        const previous = chains.find((row) => row.id === chainId)?.alias ?? ""
+        setChains((prev) => prev.map((row) => row.id === chainId && row.alias === alias ? { ...row, alias: previous } : row))
         flash("error", err instanceof Error ? err.message : "别名保存失败")
       }
     },
@@ -1114,7 +1141,7 @@ export function useHome() {
                 }),
           ),
         )
-        setNodes(swapped.map((row, pos) => ({ ...row, position: pos })))
+        if (chainRef.current === nodes[0]?.chain_id) setNodes(swapped.map((row, pos) => ({ ...row, position: pos })))
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "排序失败")
       }
@@ -1141,7 +1168,7 @@ export function useHome() {
             }),
           ),
         )
-        setNodes(next.map((row, pos) => ({ ...row, position: pos })))
+        if (chainRef.current === nodes[0]?.chain_id) setNodes(next.map((row, pos) => ({ ...row, position: pos })))
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "排序失败")
       }
@@ -1149,42 +1176,35 @@ export function useHome() {
     [flash, nodes],
   )
 
-  const saveSettings = useCallback(
-    async (patch: Partial<Settings>) => {
-      const nextSettings = { ...settingsRef.current, ...patch }
-      setSettings(nextSettings)
+  // 保持用户提交顺序；只在服务端确认后显示新配置，失败时不覆盖已有值。
+  const saveSettings = useCallback((patch: Partial<Settings>) => {
+    configSequence.current++
+    const pending = saves.current.then(async () => {
       try {
-        const saved = await request<Settings>("/api/gw/settings", {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        })
+        const saved = await request<Settings>("/api/gw/settings", { method: "PATCH", body: JSON.stringify(patch) })
+        if (typeof saved.gateway_key !== "string") throw new Error("设置响应不完整，请刷新确认")
         setSettings(normalizeSettings(saved))
+        return true
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "保存失败")
+        return false
       }
-    },
-    [flash],
-  )
+    })
+    saves.current = pending.then(() => undefined)
+    return pending
+  }, [flash])
 
   const generateGatewayKey = useCallback(async () => {
     const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-    const bytes = new Uint32Array(32)
-    if (typeof window !== "undefined" && window.crypto && window.crypto.getRandomValues) {
-      window.crypto.getRandomValues(bytes)
-    } else {
-      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 4294967296)
-    }
+    const bytes = window.crypto.getRandomValues(new Uint32Array(32))
     let body = ""
     for (let i = 0; i < 32; i += 1) body += alphabet[bytes[i] % alphabet.length]
     const gatewayKey = `sk-gw-${body}`
-    await saveSettings({ gateway_key: gatewayKey })
-    flash("ok", "已生成新的网关密钥")
-    return gatewayKey
+    if (await saveSettings({ gateway_key: gatewayKey })) flash("ok", "已生成新的网关密钥")
   }, [flash, saveSettings])
 
   const clearGatewayKey = useCallback(async () => {
-    await saveSettings({ gateway_key: "" })
-    flash("ok", "网关密钥已清空，接口将不再校验")
+    if (await saveSettings({ gateway_key: "" })) flash("ok", "网关密钥已清空，接口将不再校验")
   }, [flash, saveSettings])
 
   const runTest = useCallback(
@@ -1261,7 +1281,7 @@ export function useHome() {
         } else {
           setTestContent(full)
         }
-        await Promise.allSettled([refreshState(activeChainId), loadKeys(), loadLogs()])
+        await refreshState(activeChainId)
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "请求失败")
       } finally {
@@ -1271,7 +1291,7 @@ export function useHome() {
         }
       }
     },
-    [activeChainId, attachments, flash, loadKeys, loadLogs, refreshState],
+    [activeChainId, attachments, flash, refreshState],
   )
 
   const exportConfig = useCallback(async () => {
@@ -1295,8 +1315,7 @@ export function useHome() {
       try {
         const parsed = JSON.parse(rawText)
         await request("/api/gw/import", { method: "POST", body: JSON.stringify(parsed) })
-        await refreshAll()
-        flash("ok", "配置已导入")
+        if (await refreshAll()) flash("ok", "配置已导入")
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "导入失败，请检查文件")
       }
@@ -1308,6 +1327,7 @@ export function useHome() {
     try {
       await request("/api/gw/logs/clear", { method: "POST" })
       setLogHistory([])
+      setSummary((prev) => ({ ...prev, todayRequests: 0 }))
       flash("ok", "日志已清空")
     } catch (err) {
       flash("error", err instanceof Error ? err.message : "清空失败")
@@ -1327,7 +1347,9 @@ export function useHome() {
   )
 
   useEffect(() => {
-    if (logOpen) void loadLogs()
+    if (!logOpen) return
+    const timer = window.setTimeout(() => void loadLogs(), 0)
+    return () => window.clearTimeout(timer)
   }, [logOpen, loadLogs])
 
   const activeChain = chains.find((row) => row.id === activeChainId) || null
@@ -1343,7 +1365,7 @@ export function useHome() {
   const isLocalDirect = (() => {
     if (typeof window === "undefined") return false
     const port = window.location.port
-    return isLocalHost && (port === "8000" || port === "8080" || port === "5173")
+    return legacy && isLocalHost && (port === "8000" || port === "8080" || port === "5173")
   })()
   const gatewayLocalBase = isLocalDirect ? "http://127.0.0.1:7000/api/gw/v1" : ""
   const previewOrigin = typeof window !== "undefined" ? window.location.origin : ""
@@ -1354,7 +1376,7 @@ export function useHome() {
     return host === "vibex.runninghub.cn" || host.endsWith(".runninghub.cn")
   })()
   const gatewayPreviewBase =
-    isLocalHost || isPreviewHost
+    legacy || isPreviewHost
       ? `${previewOrigin}${getPocketBaseUrl()}/api/gw/v1`
       : `${previewOrigin}/v1`
   const gatewayEndpoint = gatewayLocalBase || gatewayPreviewBase
@@ -1381,6 +1403,9 @@ export function useHome() {
     nodeProbingId,
     nodeProbeResults,
     notice,
+    flash,
+    lastSync,
+    syncError,
     clock,
     logOpen,
     originDrawerOpen,

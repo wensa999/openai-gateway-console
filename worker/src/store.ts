@@ -61,7 +61,7 @@ export async function getSettings(env: Env): Promise<Settings> {
   if (!row) {
     await run(
       env.DB,
-      `INSERT INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
+      `INSERT OR IGNORE INTO settings (id, model, failed_threshold, base_ban_sec, ban_multiplier, max_ban_sec,
         cooldown_sec, node_timeout_sec, max_attempts, reset_on_success, failover_enabled, key_rotation, stream_enabled, gateway_key)
        VALUES ('default', 'auto', 2, 30, 2, 600, 15, 120, 6, 1, 1, 1, 1, '')`,
     )
@@ -71,7 +71,6 @@ export async function getSettings(env: Env): Promise<Settings> {
 }
 
 export async function patchSettings(env: Env, patch: Record<string, unknown>): Promise<Settings> {
-  await getSettings(env)
   const allowed = [
     "model", "failed_threshold", "base_ban_sec", "ban_multiplier", "max_ban_sec",
     "cooldown_sec", "node_timeout_sec", "max_attempts", "reset_on_success", "failover_enabled",
@@ -91,8 +90,13 @@ export async function patchSettings(env: Env, patch: Record<string, unknown>): P
     sets.push(`${field} = ?`)
     args.push(value)
   }
-  if (sets.length) await run(env.DB, `UPDATE settings SET ${sets.join(", ")} WHERE id = 'default'`, ...args)
-  return getSettings(env)
+  if (!sets.length) return getSettings(env)
+  const [, result] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare("INSERT OR IGNORE INTO settings (id) VALUES ('default')"),
+    env.DB.prepare(`UPDATE settings SET ${sets.join(", ")} WHERE id = 'default' RETURNING *`).bind(...args),
+  ])
+  if (!result.results[0]) throw new Error("未能保存网关设置")
+  return mapSettings(result.results[0])
 }
 
 export function mapOrigin(row: Record<string, unknown>): OriginRow {
@@ -167,6 +171,39 @@ export async function nextCounter(env: Env, key: string): Promise<number> {
     key,
   )
   return Number(row?.value || 1)
+}
+
+// 一次 D1 往返读取一致的路由快照；不跨请求缓存，停用和封禁立即生效。
+export async function routingSnapshot(env: Env, withOrigins = false) {
+  const db = env.DB
+  const [chains, nodes, origins] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM chains ORDER BY sort, rowid"),
+    db.prepare("SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid"),
+    ...(withOrigins ? [db.prepare("SELECT id, name, enabled FROM origins")] : []),
+  ])
+  return {
+    chains: chains.results.map(mapChain),
+    nodes: dedupeNodes(nodes.results.map(mapNode)),
+    origins: origins?.results.map(mapOrigin) ?? [],
+  }
+}
+
+// 只读当前候选上游的可用密钥。轮询指针和密钥池在同一事务中取得；单密钥无需写计数器。
+export async function originPool(env: Env, id: string, rotate: boolean) {
+  const db = env.DB
+  const [origin, keys, counter] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM origins WHERE id = ? AND enabled = 1").bind(id),
+    db.prepare("SELECT * FROM keys WHERE origin = ? AND enabled = 1 ORDER BY rowid").bind(id),
+    ...(rotate ? [db.prepare(`INSERT INTO counters (key, value)
+      SELECT ?, 1 WHERE EXISTS (SELECT 1 FROM keys WHERE origin = ? AND enabled = 1 LIMIT 1 OFFSET 1)
+        AND EXISTS (SELECT 1 FROM origins WHERE id = ? AND enabled = 1)
+      ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value`).bind("rrkey:" + id, id, id)] : []),
+  ])
+  return {
+    origin: origin.results[0] ? mapOrigin(origin.results[0]) : null,
+    enabled: keys.results.map(mapKey),
+    tick: Number(counter?.results[0]?.value ?? 1),
+  }
 }
 
 export async function listOrigins(env: Env): Promise<OriginRow[]> {

@@ -34,12 +34,11 @@ export async function adminMode(env: Env): Promise<AdminMode> {
   return (await storedHash(env)) ? "db" : "setup"
 }
 
-export async function checkAdminToken(env: Env, token: string): Promise<boolean> {
-  if (!token) return false
-  if (env.ADMIN_TOKEN) return safeEqual(token, env.ADMIN_TOKEN)
+export async function checkAdminToken(env: Env, token: string): Promise<"setup" | "locked" | "ready"> {
+  if (env.ADMIN_TOKEN) return safeEqual(token, env.ADMIN_TOKEN) ? "ready" : "locked"
   const hash = await storedHash(env)
-  if (!hash) return false
-  return safeEqual(await hashToken(token), hash)
+  if (!hash) return "setup"
+  return token && safeEqual(await hashToken(token), hash) ? "ready" : "locked"
 }
 
 export async function setupAdminToken(

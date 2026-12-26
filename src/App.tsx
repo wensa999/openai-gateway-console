@@ -1,13 +1,2 @@
-import { Route, Routes } from "react-router-dom"
-import HomeRoute from "./pages/Home/index.tsx"
-
-function App() {
-  return (
-    <Routes>
-      <Route path="/" element={<HomeRoute />} />
-      <Route path="*" element={<HomeRoute />} />
-    </Routes>
-  )
-}
-
-export default App
+// 控制台只有一个页面，所有深链接由静态资源的 SPA 回落处理。
+export { default } from "./pages/Home"

@@ -45,7 +45,7 @@ export function RhAccountMenu({ onAccountChange, className }: RhAccountMenuProps
 
   useEffect(() => {
     let mounted = true
-    refreshAccount().finally(() => {
+    void Promise.resolve().then(() => mounted ? refreshAccount() : null).catch(() => null).finally(() => {
       if (mounted) setReady(true)
     })
     return () => {

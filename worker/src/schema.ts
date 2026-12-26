@@ -90,15 +90,14 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_logs_created ON logs (created)`,
   `CREATE INDEX IF NOT EXISTS idx_logs_chain ON logs (chain_id)`,
   `INSERT OR IGNORE INTO settings (id) VALUES ('default')`,
+  `CREATE TABLE IF NOT EXISTS gw_migrations (version INTEGER PRIMARY KEY)`,
 ]
 
 let schemaReady: Promise<void> | null = null
 
-/**
- * 幂等地建表。同一个 isolate 内只执行一次；失败时清空缓存，下次请求重试。
- * D1 的 exec() 会把换行当成语句分隔符，多行 CREATE TABLE 必须走 batch()。
- */
-/** 老库补列：D1 的 ADD COLUMN 不支持 IF NOT EXISTS，重复执行时会报错，直接忽略即可 */
+// 结构或清理逻辑变更时递增。已升级的库，每个新 isolate 只需一次版本查询。
+const SCHEMA_VERSION = 1
+
 const COLUMN_PATCHES = [
   "ALTER TABLE chain_nodes ADD COLUMN cooldown_until TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE settings ADD COLUMN cooldown_sec INTEGER NOT NULL DEFAULT 15",
@@ -151,7 +150,7 @@ async function dedupeChainNodes(env: Env): Promise<void> {
       if (banned > bannedUntil) bannedUntil = banned
       if (cooling > cooldownUntil) cooldownUntil = cooling
     }
-    await env.DB.prepare(
+    const update = env.DB.prepare(
       `UPDATE chain_nodes
           SET ok_count = ?, fail_total = ?, fail_count = ?, ban_count = ?,
               enabled = ?, vision = ?, banned_until = ?, cooldown_until = ?
@@ -168,34 +167,46 @@ async function dedupeChainNodes(env: Env): Promise<void> {
         cooldownUntil,
         keeper.id,
       )
-      .run()
-    for (const row of list.slice(1)) {
-      await env.DB.prepare("DELETE FROM chain_nodes WHERE id = ?").bind(row.id).run()
-    }
+    await env.DB.batch([
+      update,
+      ...list.slice(1).map((row) => env.DB.prepare("DELETE FROM chain_nodes WHERE id = ?").bind(row.id)),
+    ])
   }
 }
 
-export function ensureSchema(env: Env): Promise<void> {
-  if (!schemaReady) {
-    schemaReady = env.DB.batch(SCHEMA_STATEMENTS.map((sql) => env.DB.prepare(sql)))
-      .then(async () => {
-        for (const sql of COLUMN_PATCHES) {
-          try {
-            await env.DB.prepare(sql).run()
-          } catch {
-            /* 列已存在 */
-          }
-        }
-        try {
-          await dedupeChainNodes(env)
-        } catch {
-          /* 去重失败不影响建表，读取时会再次合并 */
-        }
-      })
-      .catch((err) => {
-        schemaReady = null
-        throw err
-      })
+async function migrate(env: Env): Promise<void> {
+  const db = env.DB
+  try {
+    if (await db.prepare("SELECT 1 FROM gw_migrations WHERE version = ?").bind(SCHEMA_VERSION).first()) return
+  } catch (err) {
+    if (!/no such table: (main\.)?gw_migrations/i.test(String(err))) throw err
   }
-  return schemaReady
+  const results = await db.batch<{ name: string }>([
+    ...SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)),
+    db.prepare("PRAGMA table_info(chain_nodes)"),
+    db.prepare("PRAGMA table_info(settings)"),
+  ])
+  const columns = new Set<string>()
+  for (const [i, table] of ["chain_nodes", "settings"].entries()) {
+    for (const col of results[SCHEMA_STATEMENTS.length + i].results) columns.add(`${table}.${col.name}`)
+  }
+  for (const sql of COLUMN_PATCHES) {
+    const [, table, field] = /^ALTER TABLE (\w+) ADD COLUMN (\w+)/.exec(sql)!
+    if (columns.has(`${table}.${field}`)) continue
+    try {
+      await db.prepare(sql).run()
+    } catch (err) {
+      // 其他 isolate 可能同时完成了相同迁移；其他错误必须重试。
+      if (!/duplicate column name/i.test(String(err))) throw err
+    }
+  }
+  await dedupeChainNodes(env)
+  await db.prepare("INSERT OR IGNORE INTO gw_migrations (version) VALUES (?)").bind(SCHEMA_VERSION).run()
+}
+
+export function ensureSchema(env: Env): Promise<void> {
+  return schemaReady ??= migrate(env).catch((err) => {
+    schemaReady = null
+    throw err
+  })
 }

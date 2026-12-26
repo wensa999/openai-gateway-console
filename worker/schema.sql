@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS logs (
   created TEXT NOT NULL DEFAULT ''
 );
 
+-- 版本号仅由 Worker 在补列与历史数据清理成功后写入。
+CREATE TABLE IF NOT EXISTS gw_migrations (version INTEGER PRIMARY KEY);
+
 CREATE TABLE IF NOT EXISTS admin_auth (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL DEFAULT '',

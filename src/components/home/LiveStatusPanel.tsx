@@ -30,13 +30,13 @@ function cooldownText(node: NodeState, clock: number) {
 const TONE = {
   healthy: {
     label: "正常",
-    badge: "border-primary/40 bg-primary/10 text-primary",
-    dot: "bg-primary",
+    badge: "border-transparent bg-positive/10 text-positive",
+    dot: "bg-positive",
   },
   cooling: {
     label: "冷却中",
-    badge: "border-border bg-background text-muted-foreground",
-    dot: "bg-muted-foreground",
+    badge: "border-transparent bg-warning/10 text-warning",
+    dot: "bg-warning",
   },
   banned: {
     label: "已封禁",
@@ -75,22 +75,22 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
     >
       {open ? (
         <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-sm border border-border bg-background px-2.5 py-2">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">可用节点</p>
-          <p className="font-display text-2xl font-bold text-primary">{p.summary.available}</p>
+      <div className="rounded-xl bg-muted p-3">
+        <div className="mb-3 flex items-center justify-between gap-2 text-[13px] font-medium">
+          <span className="truncate">{p.activeChain?.name || "待配置"}</span>
+          <span className="shrink-0 text-positive">{p.summary.available} / {orderedNodes.length} 可用</span>
         </div>
-        <div className="rounded-sm border border-border bg-background px-2.5 py-2">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">冷却中</p>
-          <p className="font-display text-2xl font-bold text-foreground">{p.summary.cooling}</p>
+        <div className="flex h-2 gap-1 overflow-hidden rounded-full bg-border">
+          {orderedNodes.map((node) => <span key={node.id} title={`${node.model} · ${TONE[node.nodeStatus].label}`}
+            className={cn("min-w-0 flex-1 rounded-full", TONE[node.nodeStatus].dot)} />)}
         </div>
-        <div className="rounded-sm border border-border bg-background px-2.5 py-2">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">已封禁</p>
-          <p className="font-display text-2xl font-bold text-destructive">{p.summary.banned}</p>
-        </div>
-        <div className="rounded-sm border border-border bg-background px-2.5 py-2">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">今日请求</p>
-          <p className="font-display text-2xl font-bold text-foreground">{p.summary.todayRequests}</p>
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {(["healthy", "cooling", "banned", "disabled"] as const).map((status) => (
+            <span className="inline-flex items-center gap-1.5" key={status}>
+              <span className={cn("size-1.5 rounded-full", TONE[status].dot)} />
+              {TONE[status].label} {orderedNodes.filter((n) => n.nodeStatus === status).length}
+            </span>
+          ))}
         </div>
       </div>
 
@@ -121,7 +121,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
               <article
                 key={node.id}
                 className={cn(
-                  "rounded-sm border bg-background p-2.5 transition-shadow hover:shadow-md",
+                  "rounded-xl border bg-card p-3 transition-colors hover:border-primary/30",
                   node.nodeStatus === "banned" ? "border-destructive/40" : "border-border",
                 )}
               >
@@ -163,7 +163,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
                   <span className="font-mono text-xs text-muted-foreground">成功率</span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
                     <div
-                      className={cn("h-full rounded-full", rate >= 0 ? "bg-primary" : "bg-border")}
+                      className={cn("h-full rounded-full", rate >= 95 ? "bg-positive" : rate >= 60 ? "bg-warning" : "bg-destructive")}
                       style={{ width: `${rate >= 0 ? Math.min(100, Math.max(0, rate)) : 0}%` }}
                     />
                   </div>
@@ -208,7 +208,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
                 <span className="truncate text-muted-foreground">{originRow.originName}</span>
                 <span className="shrink-0 text-foreground">
                   {originRow.keyCount > 0
-                    ? `第 ${originRow.cursorIndex + 1}/${originRow.keyCount} 把`
+                    ? `第 ${p.settings.key_rotation ? originRow.cursorIndex + 1 : 1}/${originRow.keyCount} 把`
                     : "无可用密钥"}
                 </span>
               </li>

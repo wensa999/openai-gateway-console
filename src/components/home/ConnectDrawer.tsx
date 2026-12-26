@@ -85,11 +85,11 @@ export OPENAI_MODEL="${model}"
         <div className="rounded-sm border border-border bg-background px-3 py-2 font-mono text-xs text-muted-foreground">
           base_url · {baseUrl}
           <br />
-          api_key · {apiKey ? "已设置（点右上角 KEY 旁边的图标复制）" : "还没设置，先在上面生成一把"}
+          api_key · {apiKey ? "已设置（可在概览卡片中复制）" : "请先在网关设置中生成密钥"}
         </div>
 
         <Tabs defaultValue="curl" className="mt-2">
-          <TabsList className="w-full justify-start">
+          <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="curl">curl</TabsTrigger>
             <TabsTrigger value="python">Python</TabsTrigger>
             <TabsTrigger value="node">Node</TabsTrigger>
@@ -136,7 +136,7 @@ export OPENAI_MODEL="${model}"
             ，网关会只走标了「图片✓」的节点。
           </p>
           <p>
-            <span className="font-mono text-foreground">模型名</span>：填 auto 走当前链路按顺序切换；填别的名字则直接命中同名节点。
+            <span className="font-mono text-foreground">模型名</span>：填 auto 使用默认链路；填链路别名使用指定链路。
           </p>
         </div>
       </DialogContent>

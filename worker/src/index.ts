@@ -1,6 +1,7 @@
 // Cloudflare Worker 入口：静态资源 + /__pb 兼容路由 + OpenAI 兼容网关
 import {
   clearLogs,
+  copyUpstreamKey,
   collectionCreate,
   collectionDelete,
   collectionList,
@@ -31,6 +32,10 @@ const COLLECTION_NAMES = ["gw_origins", "gw_keys", "gw_chains", "gw_chain_nodes"
 function adminTokenFrom(request: Request): string {
   const header = request.headers.get("x-admin-token")
   if (header) return header.trim()
+  const encoded = request.headers.get("x-admin-token-utf8")
+  if (encoded) {
+    try { return decodeURIComponent(encoded).trim() } catch { return "" }
+  }
   const auth = request.headers.get("authorization") || ""
   return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : ""
 }
@@ -63,39 +68,35 @@ export default {
       }
     }
 
-    const isAuthRoute = path === "/api/gw/auth/status" || path === "/api/gw/auth/setup"
-
-    // 管理口令：优先用部署变量；未配置时首次访问可自行设置。网关 /v1 不受影响
-    if (needsAdminAuth(path) && !isAuthRoute) {
-      if ((await adminMode(env)) === "setup") {
-        return fail(401, "管理台尚未设置口令", { error: "admin_setup_required", fingerprint: "gw-admin" })
-      }
-      if (!(await checkAdminToken(env, adminTokenFrom(request)))) {
-        return fail(401, "需要管理口令", { error: "admin_unauthorized", fingerprint: "gw-admin" })
-      }
-    }
-
-    if (isAuthRoute) {
-      if (path === "/api/gw/auth/status" && request.method === "GET") {
-        return json({ mode: await adminMode(env), min_length: ADMIN_MIN_LENGTH })
-      }
-      if (path === "/api/gw/auth/setup" && request.method === "POST") {
-        let token = ""
-        try {
-          const body = (await request.json()) as { token?: unknown }
-          token = typeof body?.token === "string" ? body.token.trim() : ""
-        } catch {
-          token = ""
-        }
-        if (!token) return fail(400, `请设置至少 ${ADMIN_MIN_LENGTH} 位口令`)
-        const result = await setupAdminToken(env, token)
-        if (!result.ok) return fail(400, result.message)
-        return json({ ok: true })
-      }
-      return fail(405, "Method Not Allowed")
-    }
-
     try {
+      const isAuthRoute = path === "/api/gw/auth/status" || path === "/api/gw/auth/setup"
+
+      // 只查一次口令状态，不在 isolate 中缓存管理权限。
+      if (needsAdminAuth(path) && !isAuthRoute) {
+        const access = await checkAdminToken(env, adminTokenFrom(request))
+        if (access === "setup") {
+          return fail(401, "管理台尚未设置口令", { error: "admin_setup_required", min_length: ADMIN_MIN_LENGTH })
+        }
+        if (access !== "ready") {
+          return fail(401, "需要管理口令", { error: "admin_unauthorized", fingerprint: "gw-admin" })
+        }
+      }
+
+      if (isAuthRoute) {
+        if (path === "/api/gw/auth/status" && request.method === "GET") {
+          return json({ mode: await adminMode(env), min_length: ADMIN_MIN_LENGTH })
+        }
+        if (path === "/api/gw/auth/setup" && request.method === "POST") {
+          const body = await request.json<{ token?: unknown }>().catch(() => null)
+          const token = typeof body?.token === "string" ? body.token.trim() : ""
+          if (!token) return fail(400, `请设置至少 ${ADMIN_MIN_LENGTH} 位口令`)
+          const result = await setupAdminToken(env, token)
+          if (!result.ok) return fail(400, result.message)
+          return json({ ok: true })
+        }
+        return fail(405, "Method Not Allowed")
+      }
+
       // 附件
       if (path.startsWith("/gw_uploads/")) {
         return await serveUpload(env, path.slice("/gw_uploads/".length))
@@ -119,12 +120,20 @@ export default {
 
         if (head === "gw") {
           const sub = segments.slice(1).join("/")
-          if (sub === "state" && request.method === "GET") {
+          if ((sub === "state" || sub === "dashboard") && request.method === "GET") {
             return await getState(
               env,
               url.searchParams.get("chain_id") || "",
               url.searchParams.get("tz_offset"),
+              sub === "dashboard" ? (url.searchParams.get("live") === "1" ? "live" : "full") : "state",
             )
+          }
+          const copy = sub.match(/^keys\/([a-zA-Z0-9_-]+)\/copy$/)
+          if (copy) {
+            if (request.method !== "POST") return fail(405, "Method Not Allowed")
+            const origin = request.headers.get("origin")
+            if (origin && origin !== url.origin) return fail(403, "请在管理台内复制密钥")
+            return await copyUpstreamKey(env, copy[1])
           }
           if (sub === "keys" && request.method === "GET") return await getKeysMasked(env)
           if (sub === "settings") {

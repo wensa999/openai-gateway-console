@@ -2,9 +2,9 @@ import { useState } from "react"
 import { Activity, ArrowDown, ArrowUp, GripVertical, Loader2, Plus, Settings2, Trash2 } from "lucide-react"
 
 import { PanelCard } from "@/components/home/PanelCard"
+import { SettingNumber } from "./SettingNumber"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import type { NodeState, useHome } from "@/pages/Home/useHome"
 
@@ -76,9 +76,6 @@ export function ChainPanel({ p }: ChainPanelProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [open, setOpen] = useState(true)
   const [probeOpenId, setProbeOpenId] = useState("")
-  const [timeoutDraft, setTimeoutDraft] = useState(String(p.settings.node_timeout_sec))
-  const [attemptsDraft, setAttemptsDraft] = useState(String(p.settings.max_attempts))
-  const [budgetDraft, setBudgetDraft] = useState(String(p.settings.request_budget_sec ?? 100))
   const orderedNodes = [...p.nodes].sort((a, b) => a.position - b.position)
 
   return (
@@ -109,18 +106,10 @@ export function ChainPanel({ p }: ChainPanelProps) {
       >
         <div className={cn(!open && "hidden")}>
         <div className="mb-3 flex items-center gap-2">
-          <Select value={p.activeChainId} onValueChange={p.setActiveChainId}>
-            <SelectTrigger className="h-8 flex-1 font-mono text-xs">
-              <SelectValue placeholder="选择链路" />
-            </SelectTrigger>
-            <SelectContent>
-              {p.chains.map((chain) => (
-                <SelectItem key={chain.id} value={chain.id}>
-                  {chain.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <select value={p.activeChainId} onChange={(event) => p.setActiveChainId(event.target.value)}
+            aria-label="选择链路" disabled={p.loading} className="h-9 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-[13px] font-medium">
+            {p.chains.map((chain) => <option key={chain.id} value={chain.id}>{chain.name}</option>)}
+          </select>
           <Button
             type="button"
             variant="outline"
@@ -155,18 +144,14 @@ export function ChainPanel({ p }: ChainPanelProps) {
                 }
               }}
             />
-            <span className="shrink-0 rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary">
-              auto
-            </span>
+            <button type="button" className="shrink-0 rounded-sm px-1.5 py-1 text-xs text-primary hover:bg-primary/10"
+              onClick={() => void p.copyText(p.activeChain?.alias || "auto", "链路别名")}>复制别名</button>
           </div>
-          <p className="font-mono text-xs text-muted-foreground">
-            agent 里把模型名填 auto 就走这条链；填别名则直接命中本链。
-          </p>
         </div>
 
         {orderedNodes.length === 0 ? (
           <div className="rounded-sm border border-dashed border-border bg-background px-4 py-10 text-center">
-            <p className="text-sm text-muted-foreground">先在左侧添加上游，再把模型拖进来。</p>
+            <p className="text-sm text-muted-foreground">添加上游后，点击「添加节点」选择模型。</p>
             <p className="mt-1 font-mono text-xs text-muted-foreground/80">
               请求会按顺序尝试，失败的自动切下一个。
             </p>
@@ -182,13 +167,14 @@ export function ChainPanel({ p }: ChainPanelProps) {
                   key={node.id}
                   draggable
                   onDragStart={() => setDraggingId(node.id)}
+                  onDragEnd={() => setDraggingId("")}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={() => {
                     if (draggingId) void p.reorderNodes(draggingId, node.id)
                     setDraggingId("")
                   }}
                   className={cn(
-                    "group rounded-sm border bg-background p-2.5 transition-all",
+                    "group rounded-xl border bg-card p-3 transition-colors hover:border-primary/30",
                     draggingId === node.id ? "border-primary opacity-60" : "border-border",
                     node.nodeStatus === "banned" && "opacity-70",
                   )}
@@ -204,10 +190,8 @@ export function ChainPanel({ p }: ChainPanelProps) {
                         title={`${node.model}\n所属上游：${node.originName}`}
                       >
                         {node.model}
-                        <span className="ml-1 font-sans text-xs font-normal text-muted-foreground">
-                          › {node.originName}
-                        </span>
                       </p>
+                      <p className="truncate text-xs text-muted-foreground">{node.originName}</p>
                       {node.lastError ? (
                         <p className="truncate font-mono text-xs text-destructive">{node.lastError}</p>
                       ) : node.enabledKeyCount === 0 ? (
@@ -224,7 +208,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     <span
                       className={cn(
                         "shrink-0 rounded-sm border px-1.5 py-0.5 font-mono text-xs",
-                        badge.tone === "ok" && "border-primary/40 bg-primary/10 text-primary",
+                        badge.tone === "ok" && "border-transparent bg-positive/10 text-positive",
                         badge.tone === "banned" && "border-destructive/40 bg-destructive/10 text-destructive",
                         badge.tone === "muted" && "border-border bg-background text-muted-foreground",
                       )}
@@ -385,7 +369,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
                       variant="ghost"
                       size="icon"
                       className="h-6 w-6 text-muted-foreground hover:text-destructive"
-                      onClick={() => void p.removeNode(node.id)}
+                      onClick={() => { if (window.confirm(`从调用链移除 ${node.model}？`)) void p.removeNode(node.id) }}
                       aria-label="移除节点"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -402,6 +386,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
             type="button"
             className="flex w-full items-center justify-between px-3 py-2 text-left"
             onClick={() => setSettingsOpen((prev) => !prev)}
+            aria-expanded={settingsOpen}
           >
             <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-widest text-muted-foreground">
               <Settings2 className="h-3.5 w-3.5 text-primary" />
@@ -415,40 +400,10 @@ export function ChainPanel({ p }: ChainPanelProps) {
           {settingsOpen ? (
             <div className="space-y-3 border-t border-border px-3 py-3">
               <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-timeout">
-                    单节点超时（秒）
-                  </label>
-                  <Input
-                    id="chain-timeout"
-                    type="number"
-                    min={1}
-                    max={300}
-                    className="h-8 font-mono text-xs"
-                    value={timeoutDraft}
-                    onChange={(event) => setTimeoutDraft(event.target.value)}
-                    onBlur={() =>
-                      void p.saveSettings({ node_timeout_sec: Math.max(1, Number(timeoutDraft) || 30) })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-attempts">
-                    最大尝试次数
-                  </label>
-                  <Input
-                    id="chain-attempts"
-                    type="number"
-                    min={1}
-                    max={20}
-                    className="h-8 font-mono text-xs"
-                    value={attemptsDraft}
-                    onChange={(event) => setAttemptsDraft(event.target.value)}
-                    onBlur={() =>
-                      void p.saveSettings({ max_attempts: Math.max(1, Number(attemptsDraft) || 3) })
-                    }
-                  />
-                </div>
+                <SettingNumber id="chain-timeout" label="单节点超时（秒）" value={p.settings.node_timeout_sec}
+                  min={1} max={300} onSave={(value) => p.saveSettings({ node_timeout_sec: value })} />
+                <SettingNumber id="chain-attempts" label="最大尝试次数" value={p.settings.max_attempts}
+                  min={1} max={16} onSave={(value) => p.saveSettings({ max_attempts: value })} />
               </div>
 
               <div className="flex items-center justify-between">
@@ -477,23 +432,8 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     <option value="fallback">按顺序（旧行为）</option>
                   </select>
                 </div>
-                <div className="space-y-1">
-                  <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-budget">
-                    请求总预算（秒）
-                  </label>
-                  <Input
-                    id="chain-budget"
-                    type="number"
-                    min={5}
-                    max={600}
-                    className="h-8 font-mono text-xs"
-                    value={budgetDraft}
-                    onChange={(event) => setBudgetDraft(event.target.value)}
-                    onBlur={() =>
-                      void p.saveSettings({ request_budget_sec: Math.max(5, Number(budgetDraft) || 100) })
-                    }
-                  />
-                </div>
+                <SettingNumber id="chain-budget" label="请求总预算（秒）" value={p.settings.request_budget_sec ?? 100}
+                  min={5} max={600} onSave={(value) => p.saveSettings({ request_budget_sec: value })} />
               </div>
 
               <div className="flex items-center justify-between">

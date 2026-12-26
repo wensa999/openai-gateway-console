@@ -2,25 +2,14 @@ import PocketBase, { LocalAuthStore } from "pocketbase"
 
 import { getAuthHeaders } from "./auth"
 
-// VibeX 把每个 app 部署在子路径下 (/app-preview/app-<32hex>/ 或 /p/app-<32hex>/)。
-// 这个正则提取该前缀; 本地直跑 dev (无前缀)时返回 null。
-function matchVibexPrefix(): string | null {
-  if (typeof window === "undefined") return null
-  const m = window.location.pathname.match(/^\/(?:app-preview|p)\/app-[0-9a-f]{32}(?=\/|$)/)
-  return m ? m[0] : null
-}
+import { getPocketBaseUrl, matchVibexPrefix } from "./gatewayApi"
+export { getPocketBaseUrl } from "./gatewayApi"
 
 // 从部署前缀里取出 appId (app-<32hex>); 本地直跑 dev (无前缀)时返回 null。
 function matchVibexAppId(): string | null {
   const prefix = matchVibexPrefix()
   const m = prefix?.match(/app-[0-9a-f]{32}/)
   return m ? m[0] : null
-}
-
-// 浏览器侧用 VibeX 路径推 __pb 代理前缀; 本地直跑 dev (无 app-preview 前缀)时 fallback 到 /__pb
-export function getPocketBaseUrl(): string {
-  const prefix = matchVibexPrefix()
-  return prefix ? `${prefix}/__pb` : "/__pb"
 }
 
 // React Router 的 basename: 子路径部署时返回 app 前缀, 本地 dev 返回 "/"。

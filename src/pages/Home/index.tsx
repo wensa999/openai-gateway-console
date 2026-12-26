@@ -1,17 +1,12 @@
 import { AdminGate } from "@/components/home/AdminGate"
-
 import { HomePage } from "./HomePage"
-import { useHome } from "./useHome"
+import { useHome, type Dashboard } from "./useHome"
 
-function HomeWithData() {
-  const vm = useHome()
+function HomeWithData({ initial }: { initial: Dashboard | null }) {
+  const vm = useHome(initial)
   return <HomePage {...vm} />
 }
 
 export default function HomeRoute() {
-  return (
-    <AdminGate>
-      <HomeWithData />
-    </AdminGate>
-  )
+  return <AdminGate>{(initial) => <HomeWithData initial={initial} />}</AdminGate>
 }

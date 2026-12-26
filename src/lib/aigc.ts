@@ -392,7 +392,7 @@ export async function callAigc<T = AigcSubmitResponse>(path: string, body: unkno
     const text = await res.text().catch(() => "")
     // hook 的结构化 message (如 429 "上一个任务还在生成中") 是给用户看的, 优先当
     // Error.message 抛出, 页面 catch 后直接展示; 技术细节保留在 status/body 上。
-    let serverMsg = ""
+    let serverMsg: string
     try {
       serverMsg = String((JSON.parse(text || "{}") as { message?: string }).message || "")
     } catch {
@@ -732,7 +732,7 @@ export async function callAigcAndPoll(
   }
   if (!submitRes.ok) {
     const text = await submitRes.text().catch(() => "")
-    let data: Partial<AigcSubmitResponse> | null = null
+    let data: Partial<AigcSubmitResponse> | null
     try {
       data = JSON.parse(text || "{}") as Partial<AigcSubmitResponse>
     } catch {

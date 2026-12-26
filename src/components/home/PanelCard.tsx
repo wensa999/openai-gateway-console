@@ -1,9 +1,11 @@
 import type { ReactNode } from "react"
-
+import { Activity, Cable, Network, Settings2, ShieldCheck } from "lucide-react"
 import { cn } from "@/lib/utils"
 
+const icons = { UPSTREAM: Cable, CHAIN: Network, LIVE: Activity, GATEWAY: Settings2, POLICY: ShieldCheck }
+
 type PanelCardProps = {
-  eyebrow: string
+  eyebrow: keyof typeof icons
   title: string
   aside?: ReactNode
   children: ReactNode
@@ -11,21 +13,16 @@ type PanelCardProps = {
 }
 
 export function PanelCard({ eyebrow, title, aside, children, className }: PanelCardProps) {
+  const Icon = icons[eyebrow]
   return (
-    <section
-      className={cn(
-        "flex min-w-0 flex-col overflow-hidden rounded-sm border border-border bg-card shadow-md transition-shadow hover:shadow-lg",
-        className,
-      )}
-    >
-      <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <div className="min-w-0">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">{eyebrow}</p>
-          <h2 className="truncate font-display text-lg font-semibold text-card-foreground">{title}</h2>
-        </div>
-        {aside ? <div className="flex shrink-0 items-center gap-2">{aside}</div> : null}
+    <section className={cn("surface", className)} aria-label={title} id={eyebrow.toLowerCase()}>
+      <header className="flex min-h-[60px] flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-3 sm:px-4">
+        <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight">
+          <Icon className="size-[18px] text-primary" strokeWidth={2.2} />{title}
+        </h2>
+        {aside && <div className="flex items-center gap-2">{aside}</div>}
       </header>
-      <div className="flex-1 px-4 py-4">{children}</div>
+      <div className="panel-body">{children}</div>
     </section>
   )
 }

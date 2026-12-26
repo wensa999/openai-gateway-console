@@ -1,99 +1,57 @@
-import { AddNodeDialog } from "@/components/home/AddNodeDialog"
+import { lazy, Suspense } from "react"
+import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
 import { BanPolicyPanel } from "@/components/home/BanPolicyPanel"
 import { ChainPanel } from "@/components/home/ChainPanel"
-import { GatewaySettingsPanel } from "@/components/home/GatewaySettingsPanel"
 import { GatewayCommandBar } from "@/components/home/GatewayCommandBar"
+import { GatewaySettingsPanel } from "@/components/home/GatewaySettingsPanel"
 import { LiveStatusPanel } from "@/components/home/LiveStatusPanel"
-import { LogDrawer } from "@/components/home/LogDrawer"
-import { OriginDrawer } from "@/components/home/OriginDrawer"
-import { OriginModelsDrawer } from "@/components/home/OriginModelsDrawer"
 import { OriginsPanel } from "@/components/home/OriginsPanel"
+import { Overview } from "@/components/home/Overview"
 import { TestBench } from "@/components/home/TestBench"
 import { cn } from "@/lib/utils"
 import type { useHome } from "@/pages/Home/useHome"
 
+const LogDrawer = lazy(() => import("@/components/home/LogDrawer").then((m) => ({ default: m.LogDrawer })))
+const OriginDrawer = lazy(() => import("@/components/home/OriginDrawer").then((m) => ({ default: m.OriginDrawer })))
+const OriginModelsDrawer = lazy(() => import("@/components/home/OriginModelsDrawer").then((m) => ({ default: m.OriginModelsDrawer })))
+const AddNodeDialog = lazy(() => import("@/components/home/AddNodeDialog").then((m) => ({ default: m.AddNodeDialog })))
+
 export function HomePage(p: ReturnType<typeof useHome>) {
   return (
-    <div className="relative min-h-screen bg-background">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-gradient-to-br from-background via-card to-background" />
-
-      <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/70">
-        <GatewayCommandBar p={p} />
-      </header>
-
-      <main className="relative mx-auto w-full max-w-[1600px] px-4 pb-16 pt-6 lg:px-8">
-        <section className="mb-5 flex flex-wrap items-end justify-between gap-4">
-          <div className="min-w-0">
-            <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
-              GATEWAY CONSOLE / BLUEPRINT
-            </p>
-            <h1 className="mt-1 font-display text-3xl font-bold text-foreground">
-              网关工作台<span className="text-primary">.</span>
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-              把多个上游与密钥编成一条调用链：失败自动切下一个，连续失败按次数递增封禁并从链路跳过，
-              同一条链的多把钥匙轮流分摊。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground">
-              上游 <span className="text-foreground">{p.origins.length}</span>
-            </span>
-            <span className="rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground">
-              链路 <span className="text-foreground">{p.chains.length}</span>
-            </span>
-            <span className="rounded-sm border border-border bg-card px-2.5 py-1 font-mono text-xs text-muted-foreground">
-              节点 <span className="text-primary">{p.nodes.length}</span>
-            </span>
-          </div>
-        </section>
-
-        <section className="grid min-w-0 grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <div className="min-w-0">
-            <OriginsPanel p={p} />
-          </div>
-          <div className="min-w-0">
-            <ChainPanel p={p} />
-          </div>
-          <div className="min-w-0">
-            <LiveStatusPanel p={p} />
-          </div>
-          <div className="min-w-0">
-            <BanPolicyPanel p={p} />
-          </div>
-          <div className="min-w-0">
-            <GatewaySettingsPanel p={p} />
-          </div>
-          <div className="min-w-0">
-            <TestBench p={p} />
-          </div>
-        </section>
-      </main>
-
-      <footer className="relative border-t border-border py-6">
-        <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-2 px-4 font-mono text-xs text-muted-foreground lg:px-8">
-          <span>OPENAI-COMPATIBLE GATEWAY · 单页管理台</span>
-          <span>请求只经本地中转，上游密钥不会下发到浏览器</span>
+    <div className="min-h-screen" id="top">
+      <GatewayCommandBar p={p} />
+      <main className="shell pb-10 pt-5 sm:pt-6">
+        <Overview p={p} />
+        <div className="workspace grid min-w-0 grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-[1.1fr_1.1fr_0.95fr]">
+          <OriginsPanel p={p} />
+          <ChainPanel p={p} />
+          <div className="min-w-0 md:col-span-2 xl:col-span-1"><LiveStatusPanel p={p} /></div>
         </div>
+        <div className="mt-5 grid min-w-0 grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-[1.1fr_1.1fr_0.95fr]">
+          <GatewaySettingsPanel p={p} />
+          <BanPolicyPanel p={p} />
+          <div className="min-w-0 md:col-span-2 xl:col-span-1"><TestBench p={p} /></div>
+        </div>
+      </main>
+      <footer className="shell flex flex-wrap items-center justify-between gap-2 border-t border-border py-5 text-xs text-muted-foreground">
+        <span>Relay · OpenAI 兼容网关</span>
+        <a href="#top" className="hover:text-primary">返回顶部 ↑</a>
       </footer>
-
-      {p.notice ? (
-        <div
-          className={cn(
-            "fixed bottom-6 right-6 z-50 max-w-sm rounded-sm border bg-card px-3 py-2 text-sm shadow-lg",
-            p.notice.kind === "ok"
-              ? "border-primary/40 text-foreground"
-              : "border-destructive/50 text-destructive",
-          )}
-        >
+      {p.notice && (
+        <div role={p.notice.kind === "ok" ? "status" : "alert"} className={cn(
+          "pointer-events-none fixed bottom-6 left-1/2 z-[100] flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm font-medium shadow-lg",
+          p.notice.kind === "error" && "text-destructive",
+        )}>
+          {p.notice.kind === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-positive" /> : <CircleAlert className="size-4 shrink-0" />}
           {p.notice.text}
         </div>
-      ) : null}
-
-      <OriginDrawer key={p.editingOriginId || "create"} p={p} />
-      <OriginModelsDrawer p={p} />
-      <AddNodeDialog p={p} />
-      <LogDrawer p={p} />
+      )}
+      <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background/50"><Loader2 className="animate-spin text-primary" /></div>}>
+        {p.originDrawerOpen && <OriginDrawer key={p.editingOriginId || "create"} p={p} />}
+        {p.modelDrawerOriginId && <OriginModelsDrawer key={p.modelDrawerOriginId} p={p} />}
+        {p.nodeDialogOpen && <AddNodeDialog p={p} />}
+        {p.logOpen && <LogDrawer p={p} />}
+      </Suspense>
     </div>
   )
 }

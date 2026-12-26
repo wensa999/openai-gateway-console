@@ -15,13 +15,10 @@ export function TestBench({ p }: TestBenchProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   return (
-    <section className="min-w-0 overflow-hidden rounded-sm border border-border bg-card shadow-md transition-shadow hover:shadow-lg">
+    <section id="test" className="surface">
       <header className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div>
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">TEST BENCH</p>
-          <h2 className="font-display text-lg font-semibold text-card-foreground">测试台</h2>
-        </div>
-        <div className="flex items-center gap-2">
+        <h2 className="flex items-center gap-2 text-base font-semibold"><Send className="size-[18px] text-primary" />测试台</h2>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             type="button"
             role="switch"
@@ -49,7 +46,7 @@ export function TestBench({ p }: TestBenchProps) {
             />
             流式 {p.testStream ? "开" : "关"}
           </button>
-          <Badge variant="outline" className="font-mono text-xs">
+          <Badge variant="outline" className="max-w-28 truncate text-xs">
             {p.activeChain ? p.activeChain.name : "未选择链路"}
           </Badge>
           {p.testElapsed > 0 ? (
@@ -182,7 +179,7 @@ export function TestBench({ p }: TestBenchProps) {
               换个例子
             </Button>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
-              按顺序尝试 · 失败自动切换
+              {p.settings.failover_enabled ? "故障转移已开启" : "故障转移已关闭"}
             </span>
           </div>
           {p.testStream ? (

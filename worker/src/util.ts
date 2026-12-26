@@ -1,14 +1,14 @@
 // 通用工具：JSON 响应、掩码、错误提取、图片内联、SSE 解析
 export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, content-type, x-admin-token",
+  "access-control-allow-headers": "authorization, content-type, x-admin-token, x-admin-token-utf8",
   "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
 }
 
 export function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", ...CORS_HEADERS, ...extra },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store", "x-content-type-options": "nosniff", ...CORS_HEADERS, ...extra },
   })
 }
 
@@ -30,6 +30,7 @@ export function newId(): string {
 
 export function maskKey(key: unknown): string {
   const s = String(key || "")
+  if (s.length <= 4) return "••••"
   if (s.length <= 8) return s.slice(0, 2) + "…" + s.slice(-2)
   return s.slice(0, 4) + "…" + s.slice(-4)
 }
