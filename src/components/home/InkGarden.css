@@ -1,0 +1,323 @@
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .ink-garden {
+    --garden-ink: #405e55;
+    --garden-tree: #486c5b;
+    --garden-roof: #35534a;
+    --garden-wood: #6b5942;
+    --garden-light: #e9c783;
+    --garden-shadow: #5a5941;
+    --garden-boat: #435c50;
+    --water-light: #779e90;
+    --blossom: #b85a4c;
+    --snow: #fdfaf1;
+    --plum-shadow: #abc3b6;
+    --lantern: #bb533e;
+    --lantern-shine: #f2d399;
+    --lantern-glow: #d4a76533;
+    --garden-sky-top: #f4e6ca;
+    --garden-sky-bottom: #e4eee4;
+  }
+  .dark .ink-garden {
+    --garden-ink: #aac7ba;
+    --garden-tree: #608273;
+    --garden-roof: #8aab97;
+    --garden-wood: #bfa16e;
+    --garden-light: #f4cd86;
+    --garden-shadow: #3e584a;
+    --garden-boat: #a3bb9d;
+    --water-light: #749988;
+    --blossom: #e38b79;
+    --snow: #dce7e3;
+    --plum-shadow: #8eb7a6;
+    --lantern: #d8754b;
+    --lantern-shine: #ffdda0;
+    --lantern-glow: #dcad6226;
+    --garden-sky-top: #243433;
+    --garden-sky-bottom: #1a2d2b;
+  }
+  .garden-mini-seal {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 30px;
+    flex-shrink: 0;
+    border: 1px solid hsl(var(--seal) / .75);
+    box-shadow: inset 0 0 0 2px hsl(var(--card));
+    border-radius: 3px;
+    background: hsl(var(--seal) / .07);
+    color: hsl(var(--destructive));
+    font-size: 19px;
+    transform: rotate(-4deg);
+  }
+  .garden-body { border-top: 1px solid hsl(var(--border)); }
+  .garden-paper { display: grid; grid-template-columns: minmax(0, 1fr) 280px; }
+  .garden-paper .garden-canvas { border-right: 1px solid hsl(var(--border)); }
+  .garden-sidebar .garden-note-lines > span { display: block; }
+  .garden-note-wrap .garden-button { align-self: flex-start; }
+  .garden-sidebar::after { content: ""; position: absolute; top: 12px; bottom: 12px; right: 9px; border-right: 1px dashed hsl(var(--gold) / .22); pointer-events: none; }
+  .garden-paper .garden-sidebar { align-items: stretch; }
+  .garden-sidebar .garden-note-wrap .garden-button { align-self: flex-start; }
+  .garden-sidebar .garden-controls { justify-content: flex-end; }
+  .garden-sidebar .garden-controls .garden-button, .garden-sidebar .garden-controls .garden-tab { transition: background-color .15s, color .15s, border-color .15s; }
+  .garden-sidebar .garden-caption { text-align: left; letter-spacing: .01em; }
+  .garden-sidebar > * { z-index: 0; }
+  .garden-sidebar .garden-note-wrap { padding-right: 1px; }
+  .garden-sidebar .garden-note-lines { text-wrap: balance; }
+  .garden-footer-motto { display: flex; align-items: center; gap: 8px; margin-left: auto; font-family: var(--font-calligraphy); letter-spacing: .14em; color: hsl(var(--muted-foreground)); }
+  .garden-footer-motto::before { content: ""; width: 16px; height: 1px; background: hsl(var(--gold) / .36); }
+  .garden-footnote { display: flex; align-items: center; gap: 8px; }
+  .garden-canvas { position: relative; min-width: 0; overflow: hidden; background: hsl(var(--primary) / .045); }
+  .garden-art { display: block; width: 100%; height: 270px; pointer-events: none; }
+  .garden-canvas::before, .garden-canvas::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    top: 12px;
+    bottom: 12px;
+    width: 9px;
+    border: 1px solid hsl(var(--gold) / .28);
+    border-radius: 3px;
+    background: linear-gradient(90deg, hsl(var(--card)), hsl(var(--gold) / .12), hsl(var(--card)));
+    box-shadow: 1px 0 3px hsl(var(--foreground) / .07);
+    pointer-events: none;
+  }
+  .garden-canvas::before { left: 8px; }
+  .garden-canvas::after { right: 8px; }
+  .garden-canvas-title {
+    position: absolute;
+    top: 22px;
+    left: 28px;
+    padding: 4px 2px;
+    color: hsl(var(--foreground) / .75);
+    border-left: 1px solid hsl(var(--gold) / .27);
+    writing-mode: vertical-rl;
+    font-size: 19px;
+    letter-spacing: .3em;
+    pointer-events: none;
+  }
+  .garden-sidebar {
+    position: relative;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 20px 12px;
+    border-left: 1px solid hsl(var(--border));
+    background: linear-gradient(130deg, hsl(var(--gold) / .025), transparent);
+  }
+  .garden-note-wrap { min-width: 0; }
+  .garden-note { padding: 16px 0 12px; min-height: 86px; }
+  .garden-note-lines { display: flex; flex-direction: column; gap: 7px; font-size: 16px; line-height: 1.65; letter-spacing: .09em; }
+  .garden-controls { display: flex; flex-direction: column; gap: 9px; }
+  .garden-button, .garden-small-button, .garden-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 4px 9px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 4px;
+    color: hsl(var(--foreground));
+    background: hsl(var(--card) / .7);
+    font-size: 12px;
+    white-space: nowrap;
+    transition: background-color .2s, border-color .2s;
+  }
+  .garden-tab { min-width: 0; }
+  .garden-button { color: hsl(var(--primary)); border-color: hsl(var(--primary) / .25); }
+  .garden-small-button:hover, .garden-button:hover, .garden-tab:hover { background: hsl(var(--accent)); border-color: hsl(var(--primary) / .5); }
+  .garden-tab[aria-pressed='true'] { border-color: hsl(var(--primary) / .65); color: hsl(var(--primary)); background: hsl(var(--primary) / .09); box-shadow: inset 0 -2px 0 hsl(var(--primary) / .4); }
+  .garden-small-button:disabled { opacity: .6; }
+  .garden-bulb { display: inline-block; width: 8px; height: 10px; border-radius: 40%; border: 1px solid hsl(var(--muted-foreground)); }
+  .garden-bulb-on { background: hsl(var(--seal)); border-color: hsl(var(--seal)); box-shadow: 0 0 7px hsl(var(--gold) / .25); }
+  .garden-caption { font-size: 10px; color: hsl(var(--muted-foreground)); line-height: 1.5; }
+  .garden-footnote { border-top: 1px solid hsl(var(--border)); padding: 7px 16px; font-size: 10px; line-height: 1.6; letter-spacing: .03em; color: hsl(var(--muted-foreground)); }
+  .garden-stamp { position: absolute; right: 30px; bottom: 20px; display: flex; align-items: center; gap: 8px; color: hsl(var(--destructive)); }
+  .garden-stamp-ink { display: grid; place-items: center; width: 40px; height: 40px; border: 2px solid currentColor; box-shadow: inset 0 0 0 2px hsl(var(--card) / .6); border-radius: 4px; background: hsl(var(--card) / .8); font-size: 19px; transform: rotate(-9deg); }
+  .garden-stamp-hint { font-size: 11px; padding: 2px 4px; background: hsl(var(--card) / .88); border-radius: 3px; }
+  .garden-stamp:hover .garden-stamp-ink { background: hsl(var(--card)); }
+  .garden-stamp:hover .garden-stamp-ink { transform: rotate(-4deg) scale(1.04); }
+  .garden-sky-a { stop-color: var(--garden-sky-top); }
+  .garden-sky-b { stop-color: var(--garden-sky-bottom); }
+  .garden-ridge-light { stop-color: #9ab9a6; }
+  .garden-ridge-ground { stop-color: #d9e5d8; }
+  .garden-sun { fill: #d57c5b; opacity: .38; }
+  .garden-sun-ring { stroke: hsl(var(--gold) / .25); stroke-width: .8; }
+  .garden-stars { opacity: 0; }
+  .dark .garden-sun { fill: #e7d2a6; opacity: .76; }
+  .dark .garden-stars { opacity: .6; }
+  .garden-clouds { stroke: hsl(var(--gold)); stroke-width: 1.1; opacity: .35; }
+  .garden-mist { stroke: var(--water-light); }
+  .garden-far-detail { pointer-events: none; }
+  .garden-window-moon { display: none; }
+  .dark .garden-window-moon { display: block; }
+  .garden-wire { stroke-linecap: round; }
+  .garden-lantern-halo { filter: blur(2px); }
+  .garden-grain path { vector-effect: non-scaling-stroke; }
+  .garden-canvas-title { user-select: none; }
+  .ink-garden[data-motion='off'] .garden-art .garden-boat-bob,
+  .ink-garden[data-motion='off'] .garden-art .garden-lantern,
+  .ink-garden[data-motion='off'] .garden-art .garden-ripples { transform: none !important; }
+  .ink-garden[data-motion='off'] .garden-snow .garden-grain { opacity: .95; }
+  .garden-art[data-scene='snow'] .garden-flock { opacity: .3; }
+  .garden-sidebar { background-color: hsl(var(--card) / .92); }
+  .garden-small-button:active, .garden-button:active, .garden-tab:active { transform: translateY(1px); }
+  .garden-grain { opacity: 0; }
+  .garden-far-outer { fill: url(#ink-garden-far); opacity: .8; }
+  .garden-far-detail { fill: var(--garden-tree); opacity: .22; }
+  .garden-mid-outer { fill: #86a795; opacity: .53; }
+  .garden-mid-detail { fill: #6b9382; opacity: .3; }
+  .garden-hill-area { fill: #678574; opacity: .45; }
+  .garden-trees { color: var(--garden-wood); opacity: .85; }
+  .garden-water-base { fill: #c9ded3; }
+  .dark .garden-ridge-light { stop-color: #426b62; }
+  .dark .garden-ridge-ground { stop-color: #253b35; }
+  .dark .garden-mid-outer { fill: #4a7265; }
+  .dark .garden-mid-detail { fill: #577c68; }
+  .dark .garden-hill-area { fill: #537962; }
+  .dark .garden-water-base { fill: #2f4b41; }
+  .garden-plum { color: var(--garden-wood); opacity: .88; }
+  .garden-leaf { fill: var(--garden-tree); }
+  .garden-snowcap { opacity: 0; }
+  .garden-art[data-scene='rain'] { --garden-sky-top: #d7dfd8; --garden-sky-bottom: #dbe4df; --blossom: #b77b6a; }
+  .garden-art[data-scene='rain'] .garden-sun { opacity: .07; }
+  .garden-art[data-scene='rain'] .garden-clouds { animation-duration: 37s; }
+  .garden-art[data-scene='snow'] .garden-clouds { animation-duration: 46s; }
+  .garden-art[data-scene='snow'] .garden-flock { animation-duration: 47s; }
+  .garden-canvas > .garden-stamp:hover .garden-stamp-ink { transform: rotate(-4deg) scale(1.04); }
+  .garden-footnote .garden-footer-motto { text-align: right; }
+  .ink-garden[data-motion='off'] .garden-clouds, .ink-garden[data-motion='off'] .garden-flock { animation: none; }
+  .ink-garden[data-motion='off'] .garden-flood { transform: none; }
+  .garden-art[data-scene='snow'] .garden-mist { opacity: 0; }
+  .garden-art[data-scene='rain'] .garden-far-hills { opacity: .7; }
+  .garden-art[data-scene='rain'] .garden-grain { opacity: .3; }
+  .garden-art[data-scene='rain'] .garden-clouds { opacity: .5; }
+  .garden-art[data-scene='rain'] .garden-stars { opacity: 0; }
+  .garden-art[data-scene='snow'] { --garden-sky-top: #e2e9e6; --garden-sky-bottom: #eef1eb; }
+  .garden-art[data-scene='snow'] .garden-mid-outer { fill: #91a8a0; }
+  .garden-art[data-scene='snow'] .garden-sun { opacity: .18; }
+  .garden-art[data-scene='snow'] .garden-grain { stroke: var(--snow); stroke-width: 2.4; opacity: .95; }
+  .garden-art[data-scene='snow'] .garden-snowcap { fill: var(--snow); opacity: 1; }
+  .garden-art[data-scene='snow'] .garden-leaf { fill: #b3c9bf; }
+  /* 夕阳晴山：霞色铺在玻璃/画绢上，山水保持可辨识。 */
+  .garden-art[data-scene='clear'] .garden-sun { opacity: .49; }
+  .ink-garden[data-motion='off'] .garden-stars { opacity: 0; }
+  .ink-garden:not([data-motion='on']) .garden-sidebar .garden-note-lines, .ink-garden:not([data-motion='on']) .garden-stamp-ink { animation: none; }
+  .garden-plum { animation: garden-breeze 22s ease-in-out infinite alternate; }
+  .garden-art[data-motion='off'] .garden-plum { animation: none; }
+  .garden-note-lines { animation-delay: .02s; }
+  .garden-stamp-ink { animation-delay: .02s; }
+  .ink-garden[data-motion='on'] .garden-canvas > .garden-art { animation: garden-enter 1.4s cubic-bezier(.25,.76,.48,1) both; }
+  .ink-garden:not([data-motion='on']) .garden-canvas > .garden-art { animation: none; }
+  .garden-sidebar { position: relative; }
+  .garden-canvas:focus-within { outline: 1px solid hsl(var(--ring) / .55); outline-offset: -3px; }
+  .garden-art[data-scene='rain'] .garden-sailor { opacity: .6; }
+  .garden-art[data-scene='snow'] .garden-mid-outer { fill: #a7bbb4; }
+  .garden-art[data-scene='snow'] .garden-mid-detail { fill: #bfd1c7; }
+  .garden-art[data-scene='snow'] .garden-water-base { fill: #d6e2da; }
+  .dark .garden-art[data-scene='snow'] .garden-water-base { fill: #3f5953; }
+  .dark .garden-art[data-scene='snow'] .garden-mid-outer { fill: #618579; }
+  .dark .garden-art[data-scene='snow'] .garden-mid-detail { fill: #7a9c91; }
+  .garden-art[data-scene='snow'] .garden-petals { opacity: 0; }
+  .garden-art[data-lit='off'] .garden-lantern-halo { opacity: 0; }
+  .garden-art[data-scene='snow'] .garden-far-hills { opacity: 1; }
+  .garden-art[data-scene='snow'] .garden-reflection { opacity: .7; }
+  .garden-art[data-scene='rain'] .garden-reflection { opacity: .18; }
+  .garden-art[data-scene='rain'] .garden-plum { opacity: .6; }
+  .garden-controls button:focus-visible { position: relative; z-index: 2; }
+  .dark .garden-art[data-scene='rain'] { --garden-sky-top: #1b2b30; --garden-sky-bottom: #263b3c; }
+  .dark .garden-art[data-scene='snow'] { --garden-sky-top: #2b3b44; --garden-sky-bottom: #354a4a; }
+  .garden-art[data-lit='off'] { --lantern: #8e7669; --lantern-shine: #b39a77; --lantern-glow: transparent; --garden-light: var(--garden-roof); }
+  .dark .garden-art[data-lit='off'] { --lantern: #4c5c56; --lantern-shine: #6e7d6e; }
+  .garden-lantern { transform-origin: top center; transform-box: fill-box; }
+  .garden-boat-bob { transform-origin: 446px 278px; }
+  .garden-petals { opacity: .7; }
+  .garden-petals path { transform-box: fill-box; transform-origin: center; }
+  .ink-garden[data-motion='off'] .garden-petals { display: none; }
+  .dark .garden-art[data-scene='clear'] .garden-sun { opacity: .46; }
+  .garden-note-lines { animation: garden-note-in .45s ease-out both; }
+  .garden-stamp-ink { animation: garden-imprint .35s ease-out both; }
+  .garden-clouds { animation: garden-breeze 24s ease-in-out infinite alternate; }
+  .garden-flock { animation: garden-flight 17s ease-in-out infinite alternate; }
+  .garden-boat { animation: garden-drift 32s ease-in-out infinite alternate; }
+  .garden-boat-bob { animation: garden-rock 5s ease-in-out infinite alternate; }
+  .garden-ripples { animation: garden-water 7s ease-in-out infinite alternate; }
+  .garden-lantern { animation: garden-sway 6s ease-in-out infinite alternate; }
+  .garden-petals { animation: garden-fall 17s linear infinite; }
+  .garden-art[data-scene='rain'] .garden-grain { animation: garden-rain 1.6s linear infinite; }
+  .garden-art[data-scene='snow'] .garden-grain { animation: garden-snow 6s ease-in-out infinite alternate; }
+  .ink-garden[data-motion='off'] *, .garden-art[data-motion='off'] * { animation-play-state: paused !important; }
+  /* 静景必须完整可见；入场过渡不应停在透明的首帧。 */
+  .ink-garden[data-motion='off'] .garden-note-lines,
+  .ink-garden[data-motion='off'] .garden-stamp-ink { animation: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    .ink-garden *, .ink-garden *::before, .ink-garden *::after { animation: none !important; transition: none !important; }
+  }
+  @media (max-width: 900px) {
+    .garden-paper { grid-template-columns: minmax(0, 1fr) 250px; }
+    .garden-sidebar { padding-inline: 14px; }
+  }
+  @media (max-width: 639px) {
+    .garden-footer-motto { display: none; }
+    .garden-paper .garden-canvas { border-right: 0; }
+    .garden-sidebar::after { display: none; }
+    .garden-paper { grid-template-columns: minmax(0, 1fr); }
+    .garden-art { width: 720px; max-width: none; height: 210px; position: relative; left: 50%; transform: translateX(-50%); }
+    .garden-sidebar { border-left: none; border-top: 1px solid hsl(var(--border)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 13px 14px 12px; background-color: hsl(var(--card) / .92); }
+    .garden-sidebar .garden-note-lines > span:first-child { display: inline; }
+    .garden-sidebar .garden-note-lines > span + span { display: block; }
+    .garden-sidebar .garden-note-lines > span { line-height: 1.55; }
+    .garden-note { min-height: 0; padding: 10px 0 8px; }
+    .garden-controls > div:last-of-type { gap: 5px; }
+    .garden-controls .garden-small-button { padding-inline: 5px; }
+    .garden-sidebar .garden-button { min-height: 34px; }
+    .ink-garden > header { padding-inline: 13px; }
+    .garden-canvas-title { top: 15px; left: 24px; }
+    .garden-stamp { bottom: 13px; right: 22px; }
+    .garden-footnote { padding-inline: 13px; }
+    .garden-sidebar .garden-note-lines { letter-spacing: .08em; }
+    .garden-sidebar .garden-button { background: hsl(var(--card)); }
+    .garden-sidebar .garden-note { min-height: 76px; display: flex; align-items: center; }
+    .garden-sidebar .garden-note-wrap > div:last-child { margin-top: 2px; }
+    .garden-sidebar .garden-caption { white-space: normal; }
+    .garden-footer-motto { font-size: 10px; }
+    .garden-canvas-title { font-size: 16px; top: 19px; left: 25px; }
+    .garden-art { height: 220px; }
+    .garden-note-lines { font-size: 15px; }
+    .garden-sidebar { padding: 15px 17px 17px; }
+    .garden-note { padding-block: 11px 10px; }
+    .garden-tab, .garden-small-button { flex: 1 1 auto; }
+    .garden-controls > div:last-of-type { flex-wrap: nowrap; }
+    .garden-caption { line-height: 1.65; }
+    .garden-footnote { line-height: 1.8; padding-block: 8px; }
+    .garden-note-lines { line-height: 1.65; letter-spacing: .06em; }
+    .garden-sidebar .garden-small-button { flex: 1; }
+    .garden-sidebar .garden-tab { padding-inline: 2px; }
+    .garden-time { background: hsl(var(--card)); }
+    .garden-stamp { right: 27px; bottom: 17px; }
+    .garden-stamp-ink { width: 33px; height: 33px; font-size: 16px; }
+    .garden-controls { gap: 10px; }
+    .garden-tab, .garden-small-button { min-height: 34px; }
+    .garden-art { height: 190px; }
+    .garden-canvas { padding-block: 2px; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) { .garden-canvas, .garden-sidebar { scroll-behavior: auto; } }
+@keyframes garden-enter { from { opacity: .35; transform: scale(1.015) translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes garden-note-in { from { opacity: .4; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes garden-imprint { from { transform: rotate(-9deg) scale(1.14); opacity: .4; } to { transform: rotate(-9deg) scale(1); opacity: 1; } }
+@keyframes garden-breeze { from { transform: translateX(-12px); } to { transform: translateX(14px); } }
+@keyframes garden-flight { from { transform: translate(-5px, 1px); } to { transform: translate(72px, -7px); } }
+@keyframes garden-drift { from { transform: translateX(-15px); } to { transform: translateX(82px); } }
+@keyframes garden-rock { from { transform: rotate(-.6deg); } to { transform: rotate(.6deg); } }
+@keyframes garden-water { from { transform: translateX(-6px); opacity: .55; } to { transform: translateX(5px); opacity: .85; } }
+@keyframes garden-sway { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
+@keyframes garden-fall { 0% { transform: translate(0, -6px); opacity: .15; } 25%,75% { opacity: .6; } 100% { transform: translate(-35px, 30px); opacity: .1; } }
+@keyframes garden-rain { from { transform: translate(0, -12px); } to { transform: translate(-5px, 10px); } }
+@keyframes garden-snow { from { transform: translate(-2px, -6px); } to { transform: translate(5px, 12px); } }

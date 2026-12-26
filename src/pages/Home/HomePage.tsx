@@ -11,6 +11,7 @@ import { TestBench } from "@/components/home/TestBench"
 import { cn } from "@/lib/utils"
 import type { useHome } from "@/pages/Home/useHome"
 
+const InkGarden = lazy(() => import("@/components/home/InkGarden").then((m) => ({ default: m.InkGarden })))
 const LogDrawer = lazy(() => import("@/components/home/LogDrawer").then((m) => ({ default: m.LogDrawer })))
 const OriginDrawer = lazy(() => import("@/components/home/OriginDrawer").then((m) => ({ default: m.OriginDrawer })))
 const OriginModelsDrawer = lazy(() => import("@/components/home/OriginModelsDrawer").then((m) => ({ default: m.OriginModelsDrawer })))
@@ -40,6 +41,9 @@ export function HomePage(p: ReturnType<typeof useHome>) {
       <GatewayCommandBar p={p} />
       <main className="shell relative z-10 pb-10 pt-5 sm:pt-6">
         <Overview p={p} />
+        <Suspense fallback={<div className="surface mb-5 px-4 py-3 text-xs text-muted-foreground" role="status">正在铺开山水小卷…</div>}>
+          <InkGarden />
+        </Suspense>
         <div className="workspace grid min-w-0 grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-[1.1fr_1.1fr_0.95fr]">
           <OriginsPanel p={p} />
           <ChainPanel p={p} />
