@@ -58,6 +58,7 @@ const TONE = {
 export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
   const [open, setOpen] = useState(true)
   const orderedNodes = [...p.nodes].sort((a, b) => a.position - b.position)
+  const disabledOrigins = new Set(p.origins.filter((row) => !row.enabled).map((row) => row.id))
 
   return (
     <PanelCard
@@ -66,6 +67,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
       aside={
         <button
           type="button"
+          aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
           className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
         >
@@ -77,7 +79,9 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
         <div className="space-y-3">
       <div className="rounded-xl bg-muted p-3">
         <div className="mb-3 flex items-center justify-between gap-2 text-[13px] font-medium">
-          <span className="truncate">{p.activeChain?.name || "待配置"}</span>
+          <select aria-label="查看链路状态" className="min-w-0 rounded border border-border bg-card px-2 py-1" value={p.activeChainId} onChange={(event) => p.setActiveChainId(event.target.value)}>
+            {p.chains.map((chain) => <option key={chain.id} value={chain.id}>{chain.name}</option>)}
+          </select>
           <span className="shrink-0 text-positive">{p.summary.available} / {orderedNodes.length} 可用</span>
         </div>
         <div className="flex h-2 gap-1 overflow-hidden rounded-full bg-border">
@@ -85,7 +89,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
             className={cn("min-w-0 flex-1 rounded-full", TONE[node.nodeStatus].dot)} />)}
         </div>
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          {(["healthy", "cooling", "banned", "disabled"] as const).map((status) => (
+          {(["healthy", "cooling", "banned", "disabled", "nokey"] as const).map((status) => (
             <span className="inline-flex items-center gap-1.5" key={status}>
               <span className={cn("size-1.5 rounded-full", TONE[status].dot)} />
               {TONE[status].label} {orderedNodes.filter((n) => n.nodeStatus === status).length}
@@ -111,7 +115,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
           <p className="text-sm text-muted-foreground">链路还没有节点，状态会在这里出现。</p>
         </div>
       ) : (
-        <div className="mt-2 space-y-2">
+        <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2 2xl:grid-cols-3">
           {orderedNodes.map((node) => {
             const tone = TONE[node.nodeStatus]
             const remain = countdownText(node, p.clock)
@@ -121,7 +125,7 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
               <article
                 key={node.id}
                 className={cn(
-                  "rounded-xl border bg-card p-3 transition-colors hover:border-primary/30",
+                  "min-w-0 rounded-xl border bg-card p-3 transition-colors hover:border-primary/30",
                   node.nodeStatus === "banned" ? "border-destructive/40" : "border-border",
                 )}
               >
@@ -202,12 +206,12 @@ export function LiveStatusPanel({ p }: LiveStatusPanelProps) {
         {p.liveOrigins.length === 0 ? (
           <p className="mt-1 font-mono text-xs text-muted-foreground">暂无上游</p>
         ) : (
-          <ul className="mt-1.5 space-y-1">
+          <ul className="mt-1.5 grid grid-cols-1 gap-x-8 gap-y-1 lg:grid-cols-2 2xl:grid-cols-3">
             {p.liveOrigins.map((originRow) => (
               <li key={originRow.id} className="flex items-center justify-between gap-2 font-mono text-xs">
                 <span className="truncate text-muted-foreground">{originRow.originName}</span>
                 <span className="shrink-0 text-foreground">
-                  {originRow.keyCount > 0
+                  {disabledOrigins.has(originRow.id) ? "上游已停用" : originRow.keyCount > 0
                     ? `第 ${p.settings.key_rotation ? originRow.cursorIndex + 1 : 1}/${originRow.keyCount} 把`
                     : "无可用密钥"}
                 </span>

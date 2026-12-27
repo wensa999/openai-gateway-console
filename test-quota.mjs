@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { exhaustedQuota } from './server/pb_hooks/quota.cjs'
 
-const base = process.env.GW_BASE || 'http://127.0.0.1:8787'
+const base = process.env.GW_BASE
 assert.match(base, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/)
 const admin = { 'x-admin-token': 'test-admin-dev', 'content-type': 'application/json' }
 let passed = 0
@@ -37,7 +37,7 @@ for (const [status, raw, expected] of [
 ]) check(`分类 ${status} ${raw.slice(0,45)}`, exhaustedQuota(status, raw) === expected)
 
 async function api(path, method='GET', data) {
-  const r = await fetch(base + '/api/' + path, { method, headers: admin, body: data && JSON.stringify(data) })
+  const r = await fetch(base + '/api/' + path, { method, headers: admin, redirect: 'error', body: data && JSON.stringify(data) })
   assert.equal(r.status, 200, `${path} HTTP ${r.status}`)
   return r.json()
 }
@@ -88,10 +88,28 @@ try {
   await toggle(true);const changing=chat();await new Promise(r=>setTimeout(r,180));await api('gw_keys/'+slow.id,'PATCH',{key:'fake-quota-new'});await changing
   check('途中替换密钥不误删',(await keys())[0]?.id===slow.id)
   await clear();await add('slow');const parallel=await Promise.all([chat(),chat()]);check('并发移除幂等',parallel.every(r=>r.status===503) && !(await keys()).length)
+  // Two models share the same exhausted pool. Only actual calls count against the budget.
+  await add('empty')
+  const backup = state.origins.find(o => o.name === 'good')
+  await api('gw_chain_nodes','POST',{chain_id:chain.id,origin:origin.id,model:'same-pool',position:1,enabled:true})
+  await api('gw_chain_nodes','POST',{chain_id:chain.id,origin:backup.id,model:'backup',position:2,enabled:true})
+  await api('gw/settings','PATCH',{routing_mode:'fallback',max_attempts:2,failover_enabled:true})
+  const hits = () => fetch('http://127.0.0.1:8798/').then(r => r.json())
+  const previous = await hits()
+  const switched = await chat()
+  check('同一上游耗尽后跳过空池，不重复请求或消耗备选预算', switched.status===200 &&
+    switched.headers.get('x-gateway-attempts')==='2' && switched.headers.get('x-gateway-node')==='good/backup' &&
+    (await switched.json()).choices[0].message.content==='ok from good' && (await hits()).quota===previous.quota+1)
+  await api('gw/settings','PATCH',{max_attempts:1,failover_enabled:false})
+  const diagnostic = await api('gw/test','POST',{chain_id:chain.id,prompt:'skip empty pools'})
+  check('测试台跳过空池，未开启故障转移也能使用首个有效节点', diagnostic.ok && diagnostic.attempts===1 &&
+    diagnostic.jumps.length===3 && diagnostic.jumps.slice(0,2).every(j=>j.skipped && j.error.includes('没有可用密钥')) &&
+    diagnostic.jumps[2].node==='backup' && diagnostic.content==='ok from good')
   const logs=(await api('gw_logs?chain_id='+chain.id)).items
   check('日志保留移除事件且不含密钥明文',logs.some(row=>row.ok && row.detail?.quotaEvents?.length) && !JSON.stringify(logs).includes('fake-quota-'))
 } finally {
-  await api('gw/settings','PATCH',{key_rotation:state.settings.key_rotation,retry_same_node:state.settings.retry_same_node})
+  const { key_rotation, retry_same_node, routing_mode, max_attempts, failover_enabled } = state.settings
+  await api('gw/settings','PATCH',{key_rotation, retry_same_node, routing_mode, max_attempts, failover_enabled})
   await api('gw_chains/'+chain.id,'DELETE');await api('gw_origins/'+origin.id,'DELETE')
 }
 console.log('ALL PASS',passed)

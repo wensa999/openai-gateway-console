@@ -74,6 +74,22 @@ function rhSourcePlugin() {
 
 export default defineConfig({
   plugins: [rhSourcePlugin(), react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        // 先分离首屏组件，再合并各懒加载分区共用的小控件和图标，避免首次切换请求多轮小文件。
+        codeSplitting: {
+          groups: [
+            { name: 'console-ui', test: /[\\/]components[\\/]home[\\/](Overview|AdminGate|GatewayCommandBar|ConsoleSidebar)\.tsx$/ },
+            {
+              name: 'panel-controls', minShareCount: 2,
+              test: /[\\/](lucide-react[\\/].*[\\/]icons[\\/]|components[\\/](home[\\/](PanelCard|CopyUpstreamKey|SettingNumber)|ui[\\/]badge)\.tsx$)/,
+            },
+          ],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

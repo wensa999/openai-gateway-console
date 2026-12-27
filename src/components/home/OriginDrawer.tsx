@@ -245,10 +245,10 @@ export function OriginDrawer({ p }: OriginDrawerProps) {
                   </p>
                 ) : (
                   <div className="space-y-1">
-                    {poolKeys.map((keyRow) => (
+                    {poolExpanded && poolKeys.map((keyRow) => (
                       <div
                         key={keyRow.id}
-                        className="flex items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-card px-2 py-1.5"
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate font-mono text-xs text-foreground">{keyRow.masked}</span>

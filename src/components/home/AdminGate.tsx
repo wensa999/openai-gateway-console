@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { ArrowRight, KeyRound, Loader2, ShieldCheck } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -40,14 +40,18 @@ export function AdminGate({ children }: { children: (initial: Dashboard | null) 
   const [message, setMessage] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
+  const startup = useRef<Promise<Gate> | null>(null)
   useEffect(() => {
     let alive = true
-    void enter(getAdminToken()).then((next) => {
+    startup.current ??= enter(getAdminToken())
+    void startup.current.then((next) => {
       if (!alive) return
+      startup.current = null
       if (next.status !== "ready") clearAdminToken()
       setGate(next)
     }).catch((err) => {
       if (!alive) return
+      startup.current = null
       setGate({ status: "error" })
       setMessage(err instanceof Error ? err.message : "管理接口连接失败")
     })
@@ -103,7 +107,7 @@ export function AdminGate({ children }: { children: (initial: Dashboard | null) 
       <section className="dialog-paper relative w-full max-w-[420px] rounded-[12px] border border-border bg-card p-7 sm:p-9">
         <div className="pointer-events-none absolute inset-2 rounded-[7px] border border-gold/15" aria-hidden="true" />
         <div className="relative flex items-center gap-3">
-          <img src="/favicon.svg?v=ink-1" className="size-10 shrink-0" alt="" />
+          <span aria-hidden="true" className="brand-seal">墨<br />驿</span>
           <span className="font-calligraphy text-[26px] font-bold leading-none tracking-[0.12em]">墨驿</span>
           <span className="border-l border-border pl-3 text-xs font-medium leading-relaxed tracking-[0.08em] text-muted-foreground">Relay<br />网关控制台</span>
         </div>

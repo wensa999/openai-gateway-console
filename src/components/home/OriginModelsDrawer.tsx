@@ -23,6 +23,7 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
   const fetchedModels = probe?.models
 
   const [selected, setSelected] = useState<string[]>([])
+  const [joining, setJoining] = useState(false)
   const [manualModels, setManualModels] = useState<string[]>([])
   const [manualDraft, setManualDraft] = useState("")
   const [search, setSearch] = useState("")
@@ -53,9 +54,13 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
   }
 
   const handleJoin = async () => {
-    if (!originId || !selected.length) return
-    await p.addNodesFromModels(originId, selected)
-    p.setModelDrawerOriginId("")
+    if (!originId || !selected.length || joining) return
+    setJoining(true)
+    try {
+      if (await p.addNodesFromModels(originId, selected)) p.setModelDrawerOriginId("")
+    } finally {
+      setJoining(false)
+    }
   }
 
   return (
@@ -68,9 +73,9 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
       <DialogContent className="max-h-[82vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">UPSTREAM MODELS</p>
-          <DialogTitle className="font-display">{origin ? origin.name : "上游模型"}</DialogTitle>
-          <DialogDescription>
-            拉取该上游的模型清单，勾选后批量加入当前调用链；同一链里同名模型会自动去重。
+          <DialogTitle className="break-all font-display">{origin ? origin.name : "上游模型"}</DialogTitle>
+          <DialogDescription className="break-words">
+            选中的模型将加入「{p.activeChain?.name ?? "未选择链路"}」，已存在的同一上游、同名模型会跳过。
           </DialogDescription>
         </DialogHeader>
 
@@ -80,7 +85,7 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
               type="button"
               variant="outline"
               size="sm"
-              disabled={p.probingId === originId}
+              disabled={p.probingId === originId || !origin?.enabled || !p.keyRows.some((row) => row.originId === originId && row.enabled)}
               onClick={() => void p.probeOrigin(originId)}
             >
               {p.probingId === originId ? (
@@ -133,9 +138,10 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
                     <button
                       key={model}
                       type="button"
+                      aria-pressed={picked}
                       onClick={() => toggleModel(model)}
                       className={cn(
-                        "flex items-center gap-1 rounded-sm border px-2 py-1 font-mono text-xs transition-colors",
+                        "flex max-w-full items-center gap-1 break-all rounded-sm border px-2 py-1 font-mono text-xs transition-colors",
                         picked
                           ? "border-primary bg-primary/10 text-primary"
                           : "border-border bg-card text-muted-foreground hover:border-primary hover:text-primary",
@@ -171,8 +177,8 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
           <Button type="button" variant="outline" onClick={() => p.setModelDrawerOriginId("")}>
             取消
           </Button>
-          <Button type="button" disabled={!selected.length} onClick={() => void handleJoin()}>
-            加入调用链（{selected.length}）
+          <Button type="button" disabled={!p.activeChainId || !selected.length || joining} onClick={() => void handleJoin()}>
+            {joining ? "加入中…" : `加入调用链（${selected.length}）`}
           </Button>
         </DialogFooter>
       </DialogContent>

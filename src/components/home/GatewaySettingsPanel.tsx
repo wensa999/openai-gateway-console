@@ -28,7 +28,8 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
       aside={
         <button
           type="button"
-          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+          onClick={() => { setKeyDraft(""); setOpen((prev) => !prev) }}
           className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
         >
           {open ? "收起" : "展开"}
@@ -53,7 +54,7 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 type="button"
                 size="sm"
                 className="h-7 px-2 font-mono text-xs"
-                onClick={() => { if (!hasKey || window.confirm("替换后，正在使用旧网关密钥的客户端需要更新。继续吗？")) void p.generateGatewayKey() }}
+                onClick={() => { if (!hasKey || window.confirm("替换后，正在使用旧网关密钥的客户端需要更新。继续吗？")) { setKeyDraft(""); void p.generateGatewayKey() } }}
               >
                 <Sparkles className="mr-1 h-3 w-3" />
                 随机生成
@@ -75,7 +76,7 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 size="sm"
                 className="h-7 px-2 font-mono text-xs text-destructive hover:text-destructive"
                 disabled={!hasKey}
-                onClick={() => { if (window.confirm("清空后，任何人都可调用网关。确认清空？")) void p.clearGatewayKey() }}
+                onClick={() => { if (window.confirm("清空后，任何人都可调用网关。确认清空？")) { setKeyDraft(""); void p.clearGatewayKey() } }}
               >
                 <Trash2 className="mr-1 h-3 w-3" />
                 清空
@@ -85,6 +86,7 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
             <div className="flex items-center gap-2">
               <Input
                 type="password"
+                aria-label="新网关访问密钥"
                 autoComplete="off"
                 value={keyDraft}
                 onChange={(event) => setKeyDraft(event.target.value)}
@@ -96,8 +98,9 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
                 variant="outline"
                 size="sm"
                 className="h-8 shrink-0"
-                disabled={!keyDraft.trim()}
+                disabled={!keyDraft.trim() || keyDraft.trim() === p.settings.gateway_key}
                 onClick={async () => {
+                  if (hasKey && !window.confirm("替换后，正在使用旧网关密钥的客户端需要更新。继续吗？")) return
                   if (await p.saveSettings({ gateway_key: keyDraft.trim() })) {
                     setKeyDraft("")
                     p.flash("ok", "网关密钥已保存")
@@ -155,13 +158,13 @@ export function GatewaySettingsPanel({ p }: GatewaySettingsPanelProps) {
             </p>
             <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
               <li>
-                <span className="font-mono text-primary">auto</span> 或不填 → 走默认链（别名为 auto 的链）。
+                <span className="font-mono text-primary">auto</span> 或不填 → 使用默认链；没有启用的 auto 链时选第一条启用的链。
               </li>
               <li>
-                <span className="font-mono text-foreground">链别名</span> → 直接命中那条链，从第一个节点开始。
+                <span className="font-mono text-foreground">链别名</span> → 选中对应链路，按路由策略分配请求。
               </li>
               <li>
-                <span className="font-mono text-foreground">节点模型名</span> → 命中该节点所属链，并从该节点开始尝试。
+                <span className="font-mono text-foreground">节点模型名</span> → 优先尝试对应链路中可用的目标节点。
               </li>
             </ul>
           </div>

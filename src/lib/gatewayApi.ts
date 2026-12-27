@@ -22,16 +22,23 @@ export class ApiError extends Error {
   }
 }
 
+declare global {
+  interface Window {
+    takeGatewayDashboard?: (path: string, token: string) => { pending: Promise<Response>; signal: AbortSignal } | undefined
+  }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}, token = getAdminToken()): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData)) headers.set("content-type", "application/json")
   for (const [name, value] of Object.entries(adminHeaders(token))) headers.set(name, value)
   const timeout = path.endsWith("/test") || path.endsWith("/probe") ? 610000 : 30000
-  const signal = init.signal ?? AbortSignal.timeout(timeout)
+  const early = !init.method && !init.signal ? window.takeGatewayDashboard?.(path, token) : undefined
+  const signal = early?.signal ?? init.signal ?? AbortSignal.timeout(timeout)
   try {
-    const res = await fetch(`${getPocketBaseUrl()}${path}`, {
+    const res = await (early?.pending ?? fetch(`${getPocketBaseUrl()}${path}`, {
       ...init, headers, signal, cache: "no-store", redirect: "error",
-    })
+    }))
     const data = await res.json().catch(() => null)
     if (!res.ok) throw new ApiError(res.status, data?.message || `请求失败（${res.status}）`, data?.error, data?.min_length)
     if (!data || typeof data !== "object") throw new Error("管理接口返回格式异常，请刷新重试")

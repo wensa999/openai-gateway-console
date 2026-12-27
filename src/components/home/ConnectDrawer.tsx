@@ -22,28 +22,26 @@ type ConnectDrawerProps = {
 export function ConnectDrawer({ open, onOpenChange, baseUrl, apiKey, modelAlias, onCopy }: ConnectDrawerProps) {
   const key = apiKey || "sk-gw-你的网关密钥"
   const model = modelAlias || "auto"
-  const root = baseUrl.replace(/\/v1$/, "")
+  const quotedModel = JSON.stringify(model)
+  const quotedKey = JSON.stringify(key)
+  const shell = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
 
   const curl = `curl ${baseUrl}/chat/completions \\
-  -H "Authorization: Bearer ${key}" \\
+  -H ${shell(`Authorization: Bearer ${key}`)} \\
   -H "Content-Type: application/json" \\
-  -d '{
-    "model": "${model}",
-    "messages": [{"role": "user", "content": "你好"}],
-    "stream": false
-  }'`
+  -d ${shell(JSON.stringify({ model, messages: [{ role: "user", content: "你好" }], stream: false }, null, 2))}`
 
   const python = `from openai import OpenAI
 
 client = OpenAI(
     base_url="${baseUrl}",
-    api_key="${key}",
+    api_key=${quotedKey},
 )
 
 resp = client.chat.completions.create(
-    model="${model}",
+    model=${quotedModel},
     messages=[{"role": "user", "content": "你好"}],
-    stream=False,   # 想边生成边看就把这里改成 True
+    stream=False,
 )
 print(resp.choices[0].message.content)`
 
@@ -51,27 +49,24 @@ print(resp.choices[0].message.content)`
 
 const client = new OpenAI({
   baseURL: "${baseUrl}",
-  apiKey: "${key}",
+  apiKey: ${quotedKey},
 })
 
 const resp = await client.chat.completions.create({
-  model: "${model}",
+  model: ${quotedModel},
   messages: [{ role: "user", content: "你好" }],
   stream: true,
 })
 for await (const chunk of resp) process.stdout.write(chunk.choices[0]?.delta?.content ?? "")`
 
-  const env = `# 大多数 agent / 工具认这三个环境变量
-export OPENAI_BASE_URL="${root}"
-export OPENAI_API_KEY="${key}"
-export OPENAI_MODEL="${model}"
-
-# 只认 base_url 带 /v1 的工具，用这一条：
-# export OPENAI_BASE_URL="${baseUrl}"`
+  const env = `# OpenAI SDK 使用带 /v1 的地址，模型名由调用方读取
+export OPENAI_BASE_URL=${shell(baseUrl)}
+export OPENAI_API_KEY=${shell(key)}
+export OPENAI_MODEL=${shell(model)}`
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[86vh] max-w-3xl overflow-y-auto">
+      <DialogContent className="max-h-[86vh] max-w-3xl grid-cols-1 overflow-y-auto [overflow-wrap:anywhere]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Plug className="h-4 w-4 text-primary" />
@@ -89,7 +84,7 @@ export OPENAI_MODEL="${model}"
         </div>
 
         <Tabs defaultValue="curl" className="mt-2">
-          <TabsList className="w-full justify-start overflow-x-auto">
+          <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
             <TabsTrigger value="curl">curl</TabsTrigger>
             <TabsTrigger value="python">Python</TabsTrigger>
             <TabsTrigger value="node">Node</TabsTrigger>
@@ -102,7 +97,7 @@ export OPENAI_MODEL="${model}"
             { value: "node", label: "Node 示例", code: node },
             { value: "env", label: "环境变量示例", code: env },
           ].map((item) => (
-            <TabsContent key={item.value} value={item.value} className="mt-2 space-y-2">
+            <TabsContent key={item.value} value={item.value} className="mt-2 min-w-0 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
                   {item.label}
@@ -128,7 +123,7 @@ export OPENAI_MODEL="${model}"
         <div className="mt-2 space-y-1 rounded-sm border border-border bg-background px-3 py-2 text-xs leading-relaxed text-muted-foreground">
           <p>
             <span className="font-mono text-foreground">流式</span>：每个请求自己在 body 里写{" "}
-            <span className="font-mono">"stream": true</span> 就要流式；不写或写 false 就是整段返回，默认不流式。
+            <span className="font-mono">"stream": true</span>  请求事件流，需要网关与上游同时支持；默认整段返回。
           </p>
           <p>
             <span className="font-mono text-foreground">图片</span>：content 里放{" "}

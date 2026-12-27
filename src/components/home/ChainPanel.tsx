@@ -22,7 +22,7 @@ function statusLabel(node: NodeState, nowMs: number) {
     const remain = node.bannedUntil ? Math.max(0, Math.ceil((new Date(node.bannedUntil).getTime() - nowMs) / 1000)) : 0
     return { text: remain > 0 ? `已封禁 ${formatCountdown(remain)}` : "已封禁", tone: "banned" as const }
   }
-  if (node.nodeStatus === "disabled") return { text: "停用", tone: "muted" as const }
+  if (node.nodeStatus === "disabled") return { text: node.originEnabled ? "节点已停用" : "上游已停用", tone: "muted" as const }
   if (node.nodeStatus === "cooling") {
     const remain = node.cooldownUntil
       ? Math.max(0, Math.ceil((new Date(node.cooldownUntil).getTime() - nowMs) / 1000))
@@ -86,6 +86,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
           <>
             <button
               type="button"
+              aria-expanded={open}
               onClick={() => setOpen((prev) => !prev)}
               className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
             >
@@ -95,7 +96,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={p.origins.length === 0}
+              disabled={!p.activeChain || p.origins.length === 0}
               onClick={() => p.setNodeDialogOpen(true)}
             >
               <Plus className="mr-1 h-3.5 w-3.5" />
@@ -131,21 +132,20 @@ export function ChainPanel({ p }: ChainPanelProps) {
               对外别名
             </label>
             <Input
-              key={`${p.activeChainId}-${p.activeChain?.alias || ""}`}
+              key={`${p.activeChainId}-${p.activeAlias}`}
               id="chain-alias"
-              defaultValue={p.activeChain?.alias || ""}
-              placeholder="auto"
-              className="h-7 flex-1 font-mono text-xs"
+              defaultValue={p.activeAlias}
+              disabled={!p.activeChain}
+              className="h-8 min-w-0 flex-1 font-mono text-xs"
+              onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur() }}
               onBlur={(event) => {
-                const nextAlias = event.target.value.trim()
-                const currentAlias = p.activeChain?.alias || ""
-                if (nextAlias && nextAlias !== currentAlias) {
-                  void p.updateChainAlias(p.activeChainId, nextAlias)
-                }
+                const next = event.currentTarget.value.trim()
+                event.currentTarget.value = p.activeAlias
+                if (next !== p.activeAlias) void p.updateChainAlias(p.activeChainId, next)
               }}
             />
             <button type="button" className="shrink-0 rounded-sm px-1.5 py-1 text-xs text-primary hover:bg-primary/10"
-              onClick={() => void p.copyText(p.activeChain?.alias || "auto", "链路别名")}>复制别名</button>
+              onClick={() => void p.copyText(p.activeAlias, "链路别名")}>复制别名</button>
           </div>
         </div>
 
@@ -153,7 +153,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
           <div className="rounded-sm border border-dashed border-border bg-background px-4 py-10 text-center">
             <p className="text-sm text-muted-foreground">添加上游后，点击「添加节点」选择模型。</p>
             <p className="mt-1 font-mono text-xs text-muted-foreground/80">
-              请求会按顺序尝试，失败的自动切下一个。
+              路由模式与故障转移可在下方「链路设置」中调整。
             </p>
           </div>
         ) : (
@@ -179,12 +179,12 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     node.nodeStatus === "banned" && "opacity-70",
                   )}
                 >
-                  <div className="flex items-center gap-2">
-                    <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-muted-foreground" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GripVertical className="hidden h-4 w-4 shrink-0 cursor-grab text-muted-foreground sm:block" />
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-primary/10 font-mono text-xs font-bold text-primary">
                       {index + 1}
                     </span>
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-28">
                       <p
                         className="truncate font-mono text-sm font-semibold text-foreground"
                         title={`${node.model}\n所属上游：${node.originName}`}
@@ -312,16 +312,23 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     </div>
                   ) : null}
 
-                  <div className="mt-1.5 flex items-center justify-end gap-1">
+                  <div className="mt-2 flex flex-wrap items-end justify-end gap-x-1 gap-y-2">
+                    {!p.legacy && (p.settings.routing_mode === "weighted" || p.settings.routing_mode === "health_rr") && (
+                      <div className="mr-auto w-20">
+                        <SettingNumber id={`weight-${node.id}`} label="节点权重" min={1} max={1000} value={node.weight ?? 1}
+                          onSave={(weight) => p.saveNodeWeight(node.id, weight)} />
+                      </div>
+                    )}
+                    <div className="flex min-h-9 items-center gap-1">
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
                       className="h-6 w-6 text-muted-foreground hover:text-primary"
-                      disabled={p.nodeProbingId === node.id}
+                      disabled={!nodeUsable || p.nodeProbingId === node.id}
                       onClick={() => void p.probeNode(node.id)}
                       aria-label="测活这个节点"
-                      title="测活：向上游发一次最小请求"
+                      title={nodeUsable ? "测活：向上游发一次最小请求" : "请先启用所属上游和至少一把密钥"}
                     >
                       {p.nodeProbingId === node.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -330,7 +337,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
                       )}
                     </Button>
                     <Toggle
-                      checked={node.enabled && nodeUsable}
+                      checked={node.enabled}
                       label="启用节点"
                       disabled={!nodeUsable}
                       title={
@@ -374,6 +381,7 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
+                    </div>
                   </div>
                 </li>
               )
@@ -393,16 +401,17 @@ export function ChainPanel({ p }: ChainPanelProps) {
               链路设置
             </span>
             <span className="font-mono text-xs text-muted-foreground">
-              {p.settings.node_timeout_sec}s / 最多 {p.settings.max_attempts} 次
+              {p.settings.node_timeout_sec}s / 最多 {p.settings.max_attempts} 个节点
             </span>
           </button>
 
           {settingsOpen ? (
             <div className="space-y-3 border-t border-border px-3 py-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">以下设置对所有链路生效。{p.legacy ? "本地版按链路顺序尝试，冷却中的节点排在最后。" : "每次尝试取上游超时、全局上限与剩余预算的最小值。已开始的事件流按空闲超时管理。"}</p>
               <div className="grid grid-cols-2 gap-3">
-                <SettingNumber id="chain-timeout" label="单节点超时（秒）" value={p.settings.node_timeout_sec}
+                <SettingNumber id="chain-timeout" label={p.legacy ? "默认等待时间（秒）" : "单次等待上限（秒）"} value={p.settings.node_timeout_sec}
                   min={1} max={300} onSave={(value) => p.saveSettings({ node_timeout_sec: value })} />
-                <SettingNumber id="chain-attempts" label="最大尝试次数" value={p.settings.max_attempts}
+                <SettingNumber id="chain-attempts" label="最多尝试节点数" value={p.settings.max_attempts}
                   min={1} max={16} onSave={(value) => p.saveSettings({ max_attempts: value })} />
               </div>
 
@@ -415,7 +424,8 @@ export function ChainPanel({ p }: ChainPanelProps) {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              {!p.legacy && <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div className="space-y-1">
                   <label className="font-mono text-xs text-muted-foreground" htmlFor="chain-routing">
                     路由模式
@@ -429,21 +439,26 @@ export function ChainPanel({ p }: ChainPanelProps) {
                     <option value="health_rr">健康优先 + 轮询</option>
                     <option value="round_robin">纯轮询</option>
                     <option value="weighted">加权轮询</option>
-                    <option value="fallback">按顺序（旧行为）</option>
+                    <option value="fallback">顺序切换</option>
                   </select>
                 </div>
-                <SettingNumber id="chain-budget" label="请求总预算（秒）" value={p.settings.request_budget_sec ?? 100}
+                <SettingNumber id="chain-budget" label="调度总预算（秒）" value={p.settings.request_budget_sec ?? 100}
                   min={5} max={600} onSave={(value) => p.saveSettings({ request_budget_sec: value })} />
+                <SettingNumber id="chain-idle" label="流空闲超时（秒）" value={p.settings.stream_idle_sec ?? 90}
+                  min={5} max={600} onSave={(value) => p.saveSettings({ stream_idle_sec: value })} />
               </div>
+              {p.settings.routing_mode === "weighted" && <p className="text-xs text-muted-foreground">权重决定正常节点的调用比例，例如 2 : 1 表示每三次约分配两次和一次。</p>}
+              {p.settings.routing_mode === "health_rr" && <p className="text-xs text-muted-foreground">健康评分相同时轮询。提高权重会提升优先级，如需按比例分配请选择加权轮询。</p>}
 
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">同一节点遇网络/5xx 先重试一次</span>
+                <span className="text-xs text-muted-foreground">无备用节点时重试临时故障（超时不重试）</span>
                 <Toggle
                   checked={p.settings.retry_same_node !== false}
                   label="同节点重试"
                   onToggle={() => void p.saveSettings({ retry_same_node: p.settings.retry_same_node === false })}
                 />
               </div>
+              </>}
 
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground">启用密钥轮询（多把钥匙轮流用）</span>

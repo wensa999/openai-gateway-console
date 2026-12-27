@@ -164,7 +164,7 @@ export async function getState(
       }
     })
     const cursors = originOut.map((o) => ({
-      id: o.id, originId: o.id, originName: o.originName, keyCount: o.enabledKeyCount,
+      id: o.id, originId: o.id, originName: o.originName, enabled: o.enabled, keyCount: o.enabledKeyCount,
       nodeCount: o.nodeCount, cursorIndex: o.cursorIndex,
     }))
 
@@ -203,6 +203,7 @@ export async function getState(
         originId: node.origin,
         originName: originNameMap[node.origin] || "未知上游",
         position: node.position,
+        weight: node.weight,
         enabled: node.enabled,
         originEnabled,
         failCount: node.fail_count,

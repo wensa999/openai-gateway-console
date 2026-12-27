@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react"
 import { Activity, Boxes, ChevronDown, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { CopyUpstreamKey } from "@/components/home/CopyUpstreamKey"
 
@@ -8,7 +8,13 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { useHome } from "@/pages/Home/useHome"
 
-type OriginsPanelProps = { p: ReturnType<typeof useHome> }
+type OriginsPanelProps = {
+  p: ReturnType<typeof useHome>
+  search: string
+  setSearch: (value: string) => void
+  keyExpanded: Record<string, boolean>
+  setKeyExpanded: Dispatch<SetStateAction<Record<string, boolean>>>
+}
 
 function Toggle({
   checked,
@@ -50,13 +56,22 @@ function Toggle({
 
 const KEY_PREVIEW_COUNT = 5
 
-export function OriginsPanel({ p }: OriginsPanelProps) {
+export function OriginsPanel({ p, search, setSearch, keyExpanded, setKeyExpanded }: OriginsPanelProps) {
   const [open, setOpen] = useState(true)
   const [probeOpenId, setProbeOpenId] = useState("")
-  const [keyExpanded, setKeyExpanded] = useState<Record<string, boolean>>({})
-  const [search, setSearch] = useState("")
   const keyword = search.trim().toLowerCase()
   const filtered = p.origins.filter((row) => `${row.name} ${row.base_url}`.toLowerCase().includes(keyword))
+  const { keyRows } = p
+  const keysByOrigin = useMemo(() => {
+    const groups = new Map<string, typeof keyRows>()
+    for (const key of keyRows) {
+      const pool = groups.get(key.originId)
+      if (pool) pool.push(key)
+      else groups.set(key.originId, [key])
+    }
+    return groups
+  }, [keyRows])
+  const liveByOrigin = useMemo(() => new Map(p.liveOrigins.map((row) => [row.id, row])), [p.liveOrigins])
 
   return (
     <PanelCard
@@ -66,6 +81,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
         <>
           <button
             type="button"
+            aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
             className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
           >
@@ -91,20 +107,19 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
           </Button>
         </div>
       ) : (
-        <div className="space-y-3">
-          {(p.origins.length > 3 || keyword) && <label className="relative block">
+        <div className={cn("grid grid-cols-1 items-start gap-3", filtered.length > 1 && "xl:grid-cols-2")}>
+          {(p.origins.length > 3 || keyword) && <label className="relative col-span-full block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input type="search" aria-label="搜索上游" placeholder="搜索上游名称或地址" value={search} onChange={(e) => setSearch(e.target.value)}
               className="h-9 w-full rounded-md border border-border bg-muted/70 pl-9 pr-3 text-[13px] placeholder:text-muted-foreground focus:border-primary focus:outline-none" />
           </label>}
           {!filtered.length && <p className="py-6 text-center text-sm text-muted-foreground">未找到匹配的上游</p>}
           {filtered.map((originRow) => {
-            const originKeys = p.keyRows.filter((row) => row.originId === originRow.id)
+            const originKeys = keysByOrigin.get(originRow.id) ?? []
             const enabledKeys = originKeys.filter((row) => row.enabled)
-            const live = p.liveOrigins.find((row) => row.id === originRow.id)
+            const live = liveByOrigin.get(originRow.id)
             const cursorIndex = p.settings.key_rotation && live ? live.cursorIndex : 0
-            const cursorKey = enabledKeys[cursorIndex]
-            const masterOn = originRow.enabled && enabledKeys.length > 0
+            const cursorKey = originRow.enabled ? enabledKeys[cursorIndex] : undefined
             // 优先用全链路统计；状态还没回来时退回到当前链路的节点数
             const nodeCount =
               live && typeof live.nodeCount === "number"
@@ -124,7 +139,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
             return (
               <article
                 key={originRow.id}
-                className="rounded-xl border border-border p-3 hover:border-primary/30"
+                className="min-w-0 rounded-xl border border-border p-3 hover:border-primary/30"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -147,16 +162,9 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <Toggle
-                      checked={masterOn}
+                      checked={originRow.enabled}
                       label="启用上游"
-                      disabled={originRow.enabled && enabledKeys.length === 0}
-                      title={
-                        !originRow.enabled
-                          ? "上游已停用，点一下恢复；密钥按各自开关状态生效"
-                          : enabledKeys.length === 0
-                            ? "所有密钥都已关闭，上游暂不参与调度；启用任意一把密钥或点「全部启用」即可恢复"
-                            : "启用 / 停用上游"
-                      }
+                      title={originRow.enabled ? "停用上游，保留各把密钥的开关" : "恢复上游，按各把密钥的开关生效"}
                       onToggle={() => void p.toggleOrigin(originRow.id, !originRow.enabled)}
                     />
                     <Button
@@ -193,7 +201,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                     variant="ghost"
                     size="sm"
                     className="ml-auto h-7 px-1.5 text-xs text-primary"
-                    disabled={p.probingId === originRow.id}
+                    disabled={!originRow.enabled || p.probingId === originRow.id || !enabledKeys.length}
                     onClick={() => void p.probeOrigin(originRow.id)}
                   >
                     <Activity className="mr-1 h-3 w-3" />
@@ -309,7 +317,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
 
                 {!originRow.enabled ? (
                   <p className="mt-2 rounded-sm border border-dashed border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground">
-                    上游已停用，下面这些密钥不参与调度（各自开关保持原样，恢复上游后照常生效）
+                    上游已停用，不参与调度。恢复后沿用各把密钥的开关。
                   </p>
                 ) : null}
                 {originKeys.length === 0 ? (
@@ -339,9 +347,9 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                     <div
                       id={keyListId}
                       hidden={!keysExpanded}
-                      className={cn("mt-1.5 space-y-1", !originRow.enabled && "opacity-50")}
+                      className="mt-1.5 space-y-1"
                     >
-                      {originKeys.map((keyRow) => (
+                      {keysExpanded && originKeys.map((keyRow) => (
                         <div
                           key={keyRow.id}
                           className={cn(
@@ -354,7 +362,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                             <CopyUpstreamKey row={keyRow} flash={p.flash} />
                             {enabledKeys.length > 1 && keyRow.id === cursorKey?.id ? (
                               <span className="shrink-0 rounded-md bg-primary/10 px-1.5 text-xs text-primary">
-                                下一把
+                                {p.settings.key_rotation ? "下一把" : "首选"}
                               </span>
                             ) : null}
                             {keyRow.fail_count > 0 ? (
@@ -366,7 +374,7 @@ export function OriginsPanel({ p }: OriginsPanelProps) {
                           <div className="ml-auto flex shrink-0 items-center gap-2">
                             <span className="text-xs text-muted-foreground">{keyRow.req_count} 次</span>
                             <Toggle
-                              checked={keyRow.enabled && originRow.enabled}
+                              checked={keyRow.enabled}
                               label="启用密钥"
                               disabled={!originRow.enabled}
                               onToggle={() => void p.toggleKey(keyRow.id, !keyRow.enabled)}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { adminHeaders, clearAdminToken } from "@/lib/adminAuth"
-import { ApiError, dashboardPath, getPocketBaseUrl, request } from "@/lib/gatewayApi"
+import { ApiError, dashboardPath, getPocketBaseUrl, matchVibexPrefix, request } from "@/lib/gatewayApi"
 
 export type OriginRow = {
   id: string
@@ -36,6 +36,11 @@ export type ChainRow = {
 
 export type NodeStatus = "healthy" | "cooling" | "banned" | "disabled" | "nokey"
 
+// Match both Workers and PocketBase when importing chains without explicit aliases.
+function chainAlias(chain: ChainRow, index: number) {
+  return chain.alias || (index === 0 ? "auto" : `chain-${index + 1}`)
+}
+
 export type NodeState = {
   id: string
   chain_id: string
@@ -43,6 +48,7 @@ export type NodeState = {
   originId: string
   originName: string
   position: number
+  weight?: number
   enabled: boolean
   originEnabled: boolean
   failCount: number
@@ -331,10 +337,13 @@ export type Dashboard = LiveState & {
 
 async function legacyLive(chainId: string): Promise<LiveState> {
   const [state, keys] = await Promise.all([
-    request<LiveState>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}&tz_offset=${-new Date().getTimezoneOffset()}`),
+    request<LiveState & { origins?: OriginLive[] }>(`/api/gw/state?chain_id=${encodeURIComponent(chainId)}&tz_offset=${-new Date().getTimezoneOffset()}`),
     request<{ items: KeyRow[] }>("/api/gw/keys"),
   ])
-  return { ...state, keys: keys.items }
+  const enabled = new Map(state.origins?.map((row) => [row.id, row.enabled]))
+  return { ...state, keys: keys.items, cursors: state.cursors.map((row) => ({
+    ...row, enabled: row.enabled ?? enabled.get(row.id || row.originId || ""),
+  })) }
 }
 
 function normalizeSettings(row: Partial<Settings> | null | undefined): Settings {
@@ -378,6 +387,7 @@ export function useHome(initial: Dashboard | null) {
   const [testContent, setTestContent] = useState("")
   const [testMessage, setTestMessage] = useState("")
   const [testElapsed, setTestElapsed] = useState(0)
+  const [testResult, setTestResult] = useState<{ chain: string; sse: boolean } | null>(null)
   const [testing, setTesting] = useState(false)
   const [loading, setLoading] = useState(!initial?.chainId)
   const [probingId, setProbingId] = useState("")
@@ -393,7 +403,6 @@ export function useHome(initial: Dashboard | null) {
   const [nodeDialogOpen, setNodeDialogOpen] = useState(false)
   const [modelDrawerOriginId, setModelDrawerOriginId] = useState("")
   const [testStream, setTestStream] = useState(false)
-  const [replaying, setReplaying] = useState(false)
 
   const saves = useRef(Promise.resolve())
   const chainRef = useRef(activeChainId)
@@ -401,7 +410,6 @@ export function useHome(initial: Dashboard | null) {
   const configSequence = useRef(0)
   const refreshing = useRef(false)
   const polling = useRef(false)
-  const replayToken = useRef(0)
 
   // 页面展示的唯一数据源：原始节点 + 本地时钟，避免「服务器摘要」和「节点卡片」两套口径
   const displayNodes = useMemo(
@@ -469,7 +477,20 @@ export function useHome(initial: Dashboard | null) {
     }
     setNodes(data.nodes)
     setKeyRows(data.keys)
-    setLiveOrigins(data.cursors.map((row) => ({ ...row, id: row.id || row.originId || "" })))
+    const cursors = data.cursors.map((row) => ({ ...row, id: row.id || row.originId || "" }))
+    setLiveOrigins(cursors)
+    // 同步其他窗口的启停操作；旧版游标没有 enabled 时沿用配置。
+    const enabled = new Map(cursors.map((row) => [row.id, row.enabled]))
+    setOrigins((prev) => {
+      let changed = false
+      const next = prev.map((row) => {
+        const value = enabled.get(row.id)
+        if (typeof value !== "boolean" || row.enabled === value) return row
+        changed = true
+        return { ...row, enabled: value }
+      })
+      return changed ? next : prev
+    })
     setSummary(data.summary)
     setClock(Date.now())
     setLastSync(Date.now())
@@ -555,7 +576,7 @@ export function useHome(initial: Dashboard | null) {
     return () => window.clearTimeout(timer)
   }, [initial, refreshAll])
 
-  const countdownActive = summary.banned > 0 || summary.cooling > 0
+  const countdownActive = displaySummary.banned > 0 || displaySummary.cooling > 0
   useEffect(() => {
     if (!countdownActive) return
     const tick = window.setInterval(() => { if (!document.hidden) setClock(Date.now()) }, 1000)
@@ -684,6 +705,7 @@ export function useHome(initial: Dashboard | null) {
 
   const toggleOrigin = useCallback(
     async (originId: string, enabled: boolean) => {
+      liveSequence.current++
       setOrigins((prev) => prev.map((row) => (row.id === originId ? { ...row, enabled } : row)))
       try {
         await request(`/api/gw_origins/${originId}`, { method: "PATCH", body: JSON.stringify({ enabled }) })
@@ -973,7 +995,10 @@ export function useHome(initial: Dashboard | null) {
     async (name: string) => {
       const trimmed = name.trim()
       if (!trimmed) return
-      const alias = chains.length === 0 ? "auto" : `chain-${chains.length + 1}`
+      const used = new Set(chains.map(chainAlias))
+      let index = chains.length + 1
+      while (used.has(`chain-${index}`)) index++
+      const alias = chains.length === 0 ? "auto" : `chain-${index}`
       try {
         const created = await request<ChainRow>("/api/gw_chains", {
           method: "POST",
@@ -986,7 +1011,7 @@ export function useHome(initial: Dashboard | null) {
         flash("error", err instanceof Error ? err.message : "创建链路失败")
       }
     },
-    [chains.length, flash, setActiveChainId],
+    [chains, flash, setActiveChainId],
   )
 
   const updateChainAlias = useCallback(
@@ -996,7 +1021,7 @@ export function useHome(initial: Dashboard | null) {
         flash("error", "别名不能为空")
         return
       }
-      if (chains.some((row) => row.id !== chainId && row.alias === alias)) {
+      if (chains.some((row, index) => row.id !== chainId && chainAlias(row, index) === alias)) {
         flash("error", `别名 ${alias} 已被其他链路占用`)
         return
       }
@@ -1027,7 +1052,7 @@ export function useHome(initial: Dashboard | null) {
             chain_id: activeChainId,
             origin: payload.originId,
             model: payload.model,
-            position: nodes.length,
+            position: nodes.reduce((pos, row) => Math.max(pos, row.position + 1), 0),
             enabled: true,
             vision: true,
             fail_count: 0,
@@ -1049,7 +1074,7 @@ export function useHome(initial: Dashboard | null) {
 
   const addNodesFromModels = useCallback(
     async (originId: string, modelList: string[]) => {
-      if (!activeChainId || !modelList.length) return
+      if (!activeChainId || !modelList.length) return false
       const existing = new Set(
         nodes.filter((row) => row.originId === originId).map((row) => row.model),
       )
@@ -1057,34 +1082,29 @@ export function useHome(initial: Dashboard | null) {
       const fresh = [...new Set(modelList)].filter((model) => !existing.has(model))
       if (!fresh.length) {
         flash("error", "这些模型已经在当前链路里了")
-        return
+        return false
       }
-      try {
-        await Promise.all(
-          fresh.map((model, index) =>
-            request("/api/gw_chain_nodes", {
-              method: "POST",
-              body: JSON.stringify({
-                chain_id: activeChainId,
-                origin: originId,
-                model,
-                position: nodes.length + index,
-                enabled: true,
-                vision: true,
-                fail_count: 0,
-                ban_count: 0,
-                ok_count: 0,
-                fail_total: 0,
-                last_error: "",
-              }),
+      let failed = 0
+      const start = nodes.reduce((pos, row) => Math.max(pos, row.position + 1), 0)
+      for (let i = 0; i < fresh.length; i += 4) {
+        const results = await Promise.allSettled(fresh.slice(i, i + 4).map((model, index) =>
+          request("/api/gw_chain_nodes", {
+            method: "POST",
+            body: JSON.stringify({
+              chain_id: activeChainId, origin: originId, model, position: start + i + index,
+              enabled: true, vision: true, fail_count: 0, ban_count: 0, ok_count: 0, fail_total: 0, last_error: "",
             }),
-          ),
-        )
-        await refreshState(activeChainId)
-        flash("ok", `已加入 ${fresh.length} 个模型节点`)
-      } catch (err) {
-        flash("error", err instanceof Error ? err.message : "批量加入节点失败")
+          }),
+        ))
+        failed += results.filter((result) => result.status === "rejected").length
       }
+      await refreshState(activeChainId)
+      if (failed) {
+        flash("error", `已加入 ${fresh.length - failed} 个模型，${failed} 个失败。重试会跳过已加入的节点。`)
+        return false
+      }
+      flash("ok", `已加入 ${fresh.length} 个模型节点`)
+      return true
     },
     [activeChainId, flash, nodes, refreshState],
   )
@@ -1101,6 +1121,20 @@ export function useHome(initial: Dashboard | null) {
     },
     [activeChainId, flash, refreshState],
   )
+
+  const saveNodeWeight = useCallback(async (id: string, weight: number) => {
+    try {
+      const saved = await request<{ weight: number }>(`/api/gw_chain_nodes/${id}`, {
+        method: "PATCH", body: JSON.stringify({ weight }),
+      })
+      if (saved.weight !== weight) throw new Error("节点权重未保存，请刷新确认")
+      await refreshState(activeChainId)
+      return true
+    } catch (err) {
+      flash("error", err instanceof Error ? err.message : "保存节点权重失败")
+      return false
+    }
+  }, [activeChainId, flash, refreshState])
 
   const toggleNodeVision = useCallback(
     async (nodeId: string, vision: boolean) => {
@@ -1245,10 +1279,8 @@ export function useHome(initial: Dashboard | null) {
         }
       }
 
-      replayToken.current += 1
-      const token = replayToken.current
-      setReplaying(false)
       setTesting(true)
+      setTestResult(null)
       setTestJumps([])
       setTestContent("")
       setTestMessage("")
@@ -1271,33 +1303,19 @@ export function useHome(initial: Dashboard | null) {
             ...(parts.length ? { content: parts } : {}),
           }),
         })
+        setTestResult({ chain: chains.find((row) => row.id === activeChainId)?.name || "", sse: result.stream === true })
         setTestJumps(result.jumps || [])
         setTestMessage(result.message || "")
         setTestElapsed(result.elapsedMs || 0)
-        const full = result.content || ""
-        if (stream && full) {
-          setReplaying(true)
-          const step = Math.max(2, Math.ceil(full.length / 36))
-          for (let i = 0; i < full.length; i += step) {
-            if (replayToken.current !== token) return
-            setTestContent(full.slice(0, i + step))
-            await new Promise((resolve) => window.setTimeout(resolve, 26))
-          }
-          setTestContent(full)
-        } else {
-          setTestContent(full)
-        }
+        setTestContent(result.content || "")
         await refreshState(activeChainId)
       } catch (err) {
         flash("error", err instanceof Error ? err.message : "请求失败")
       } finally {
-        if (replayToken.current === token) {
-          setTesting(false)
-          setReplaying(false)
-        }
+        setTesting(false)
       }
     },
-    [activeChainId, attachments, flash, refreshState],
+    [activeChainId, attachments, chains, flash, refreshState],
   )
 
   const exportConfig = useCallback(async () => {
@@ -1382,7 +1400,7 @@ export function useHome(initial: Dashboard | null) {
     return host === "vibex.runninghub.cn" || host.endsWith(".runninghub.cn")
   })()
   const gatewayPreviewBase =
-    legacy || isPreviewHost
+    legacy || isPreviewHost || matchVibexPrefix()
       ? `${previewOrigin}${getPocketBaseUrl()}/api/gw/v1`
       : `${previewOrigin}/v1`
   const gatewayEndpoint = gatewayLocalBase || gatewayPreviewBase
@@ -1391,7 +1409,9 @@ export function useHome(initial: Dashboard | null) {
     origins,
     keyRows,
     chains,
+    legacy,
     activeChain,
+    activeAlias: activeChain ? chainAlias(activeChain, chains.indexOf(activeChain)) : "auto",
     activeChainId,
     nodes: displayNodes,
     liveOrigins,
@@ -1423,8 +1443,8 @@ export function useHome(initial: Dashboard | null) {
     streamAllowed,
     nodeDialogOpen,
     modelDrawerOriginId,
-    testStream,
-    replaying,
+    testStream: streamAllowed && testStream,
+    testResult,
     isLocalDirect,
     gatewayLocalBase,
     gatewayPreviewBase,
@@ -1456,6 +1476,7 @@ export function useHome(initial: Dashboard | null) {
     addNodesFromModels,
     removeNode,
     toggleNode,
+    saveNodeWeight,
     toggleNodeVision,
     moveNode,
     reorderNodes,

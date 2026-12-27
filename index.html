@@ -14,6 +14,23 @@
         const preference = localStorage.getItem('gw_theme')
         document.documentElement.classList.toggle('dark', preference ? preference === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches)
       } catch {}
+      // 同源入口：已登录时将唯一的 dashboard 请求与 JS、CSS 下载并行。
+      // 预览前缀、未登录和不支持存储的浏览器仍走应用内正常流程。
+      try {
+        const token = localStorage.getItem('gw_admin_token')
+        if (token && (location.pathname === '/' || location.pathname === '/index.html')) {
+          const path = '/api/gw/dashboard?chain_id=&tz_offset=' + (-new Date().getTimezoneOffset())
+          const headers = /[^\x20-\x7e]/.test(token)
+            ? { 'x-admin-token-utf8': encodeURIComponent(token) } : { 'x-admin-token': token }
+          const signal = AbortSignal.timeout(30000)
+          const pending = fetch('/__pb' + path, { headers, signal, mode: 'same-origin', cache: 'no-store', redirect: 'error' })
+          pending.catch(() => {}) // 主模块加载前的拒绝由接管请求的管理台统一报告
+          window.takeGatewayDashboard = (url, current) => {
+            delete window.takeGatewayDashboard
+            if (url === path && current === token) return { pending, signal }
+          }
+        }
+      } catch {}
     </script>
   </head>
   <body>

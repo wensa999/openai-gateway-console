@@ -30,12 +30,11 @@ export function AddNodeDialog({ p }: AddNodeDialogProps) {
     setSubmitting(true)
     await p.addNode({ originId: selectedOriginId, model: model.trim() })
     setSubmitting(false)
-    setModel("")
   }
 
   return (
     <Dialog open={p.nodeDialogOpen} onOpenChange={p.setNodeDialogOpen}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">NEW NODE</p>
           <DialogTitle className="font-display">添加调用节点</DialogTitle>
@@ -48,7 +47,7 @@ export function AddNodeDialog({ p }: AddNodeDialogProps) {
           <div className="space-y-1.5">
             <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">上游</span>
             <Select value={selectedOriginId} onValueChange={setOriginId}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="上游">
                 <SelectValue placeholder="选择上游" />
               </SelectTrigger>
               <SelectContent>
@@ -71,7 +70,8 @@ export function AddNodeDialog({ p }: AddNodeDialogProps) {
                 variant="ghost"
                 size="sm"
                 className="h-6 px-2 font-mono text-xs text-primary"
-                disabled={!selectedOriginId || p.probingId === selectedOriginId}
+                disabled={p.probingId === selectedOriginId || !p.origins.some((row) => row.id === selectedOriginId && row.enabled)
+                  || !p.keyRows.some((row) => row.originId === selectedOriginId && row.enabled)}
                 onClick={() => void p.probeOrigin(selectedOriginId)}
               >
                 {p.probingId === selectedOriginId ? (
@@ -102,7 +102,7 @@ export function AddNodeDialog({ p }: AddNodeDialogProps) {
                     key={item}
                     type="button"
                     onClick={() => setModel(item)}
-                    className="rounded-sm border border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
+                    className="max-w-full break-all rounded-sm border border-border bg-background px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
                   >
                     {item}
                   </button>

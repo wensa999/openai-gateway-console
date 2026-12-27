@@ -1,10 +1,23 @@
 // 网关回归测试：验证 403 HTML 边缘错误被当成上游故障并继续故障转移、全部失败时返回 5xx + x-should-retry
-// 用法：node test-gateway.mjs
-const BASE = process.env.GW_BASE || "http://127.0.0.1:8787"
-if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(BASE).hostname)) throw new Error("测试会修改配置，只允许连接本机测试库")
+// 用法：GW_BASE=http://127.0.0.1:8787 node test-gateway.mjs（仅限 seed-local 的隔离测试库）
+import assert from 'node:assert/strict'
+const BASE = process.env.GW_BASE
+assert.match(BASE, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/, '用 GW_BASE 指定隔离的本机测试库')
 const KEY = process.env.GW_KEY || "sk-gw-test-key"
 const AUTH = { authorization: "Bearer " + KEY, "content-type": "application/json" }
 
+async function fixtureApi(path, patch) {
+  const r = await fetch(`${BASE}/api/${path}`, {
+    headers: { 'content-type': 'application/json', 'x-admin-token': 'test-admin-dev' },
+    method: patch ? 'PATCH' : 'GET', body: JSON.stringify(patch), redirect: 'error',
+  })
+  assert.equal(r.status, 200, path)
+  return r.json()
+}
+const fixture = await fixtureApi('gw/dashboard')
+assert.ok(fixture.origins.length === 10 && fixture.origins.every(o => o.base_url.startsWith('http://127.0.0.1:8798/')) &&
+  fixture.settings.gateway_key === 'sk-gw-test-key', '需要先初始化本地模拟上游和独立测试库')
+const hits = () => fetch('http://127.0.0.1:8798/').then(r => r.json())
 const results = []
 function check(name, cond, extra = "") {
   results.push({ name, ok: !!cond, extra })
@@ -77,8 +90,10 @@ async function streamChat(model) {
 
 // ---------- 7. 同节点可重试故障：flaky 第一次 503 第二次成功 ----------
 {
-  const r = await chat("flaky")
-  check("可重试故障在坏节点重试/切节点后成功", r.status === 200, "status=" + r.status)
+  // 主链路可能已经访问过 flaky；对齐下一次命中为奇数（503），避免首试成功的假阳性。
+  if ((await hits()).flaky % 2 === 1) await chat('flaky')
+  const r = await chat('flaky')
+  check('单节点 503 仅重试一次并成功', r.status === 200 && r.headers.get('x-gateway-attempts') === '2' && r.text.includes('ok from flaky'))
 }
 
 // ---------- 8. 慢节点超时后继续切换，不整体失败 ----------
@@ -90,49 +105,70 @@ async function streamChat(model) {
 
 // ---------- 9. 密钥轮询：同一上游多把 key 轮流用 ----------
 {
-  await chat("keys")
-  await chat("keys")
-  await chat("keys")
-  const keyHits = await (await fetch("http://127.0.0.1:8798/")).json()
-  check("密钥轮询生效（两把测试密钥均收到请求）", keyHits.keyA > 0 && keyHits.keyB > 0)
+  const before = await hits()
+  for (let i = 0; i < 4; i++) assert.equal((await chat('keys')).status, 200)
+  const after = await hits()
+  check('密钥轮询：4 次各 2 次', ['keyA', 'keyB'].every(k => after[k] - (before[k] || 0) === 2))
 }
 
-// ---------- 9b. 三个健康节点 + round_robin：请求应轮流落到不同节点
+// ---------- 10. 三个健康节点：验证实际路由比例、精确模型选择和冷却避让
 {
-  const patch = await fetch(BASE + "/api/gw/settings", {
-    method: "PATCH",
-    headers: { "content-type": "application/json", "x-admin-token": "test-admin-dev" },
-    body: JSON.stringify({ routing_mode: "round_robin" }),
-  })
-  check("可以切到 round_robin 模式", patch.status === 200)
-  const seen = []
-  for (let i = 0; i < 3; i++) {
-    const r = await chat("rr3")
-    seen.push(r.headers.get("x-gateway-node") || "")
+  const chain = fixture.chains.find(c => c.alias === 'rr3')
+  const dashboard = () => fixtureApi('gw/dashboard?chain_id=' + chain.id)
+  const { nodes } = await dashboard()
+  const labels = nodes.map(n => `${n.originName}/${n.model}`)
+  assert.deepEqual(labels, ['good/m-good', 'g2/m-g2', 'g3/m-g3'])
+  const patch = (i, values) => fixtureApi('gw_chain_nodes/' + nodes[i].id, values)
+  const mode = routing_mode => fixtureApi('gw/settings', { routing_mode })
+  async function expectCounts(name, counts, model = 'rr3') {
+    const seen = [0, 0, 0]
+    for (let i = 0; i < counts.reduce((a, b) => a + b, 0); i++) {
+      const r = await chat(model)
+      const index = labels.indexOf(r.headers.get('x-gateway-node'))
+      assert.ok(index >= 0 && r.status === 200 && r.headers.get('x-gateway-attempts') === '1', name)
+      assert.equal(JSON.parse(r.text).choices[0].message.content, 'ok from ' + nodes[index].originName)
+      seen[index]++
+    }
+    check(name, counts.every((n, i) => n === seen[i]), seen.join(':'))
   }
-  check("round_robin 三个健康节点被轮流选中", new Set(seen).size === 3, JSON.stringify(seen))
-  await fetch(BASE + "/api/gw/settings", {
-    method: "PATCH",
-    headers: { "content-type": "application/json", "x-admin-token": "test-admin-dev" },
-    body: JSON.stringify({ routing_mode: "health_rr" }),
-  })
-  const seen2 = []
-  for (let i = 0; i < 6; i++) {
-    const r = await chat("rr3")
-    seen2.push(r.headers.get("x-gateway-node") || "")
+  const cooldown = new Date(Date.now() + 60000).toISOString()
+  try {
+    for (const routing of ['round_robin', 'health_rr']) {
+      await mode(routing)
+      await expectCounts(routing + ' 三节点均分', [2, 2, 2])
+      await expectCounts(routing + ' 指定模型不被轮询覆盖', [0, 3, 0], 'm-g2')
+      await patch(1, { cooldown_until: cooldown })
+      await expectCounts(routing + ' 冷却不占轮次', [3, 0, 3])
+      await patch(1, { cooldown_until: '' })
+    }
+    await mode('weighted')
+    await patch(0, { weight: 3 })
+    await patch(1, { weight: 2 })
+    check('仪表盘返回实际权重', (await dashboard()).nodes.map(n => n.weight).join(':') === '3:2:1')
+    await expectCounts('加权轮询 3:2:1', [6, 4, 2])
+    await patch(0, { cooldown_until: cooldown })
+    await expectCounts('加权轮询排除冷却节点', [0, 4, 2])
+    await mode('fallback')
+    await expectCounts('顺序切换避开冷却节点', [0, 3, 0])
+    await patch(0, { cooldown_until: '' })
+    await expectCounts('顺序切换优先首节点', [3, 0, 0])
+    await patch(2, { enabled: false })
+    await mode('round_robin')
+    const keyCounts = async () => (await dashboard()).keys.filter(k => k.originName === 'good').map(k => k.req_count)
+    const before = await keyCounts()
+    await expectCounts('禁用节点不占轮次', [4, 4, 0])
+    // 成功统计由 waitUntil 提交，允许最后一个请求的计数稍后可见。
+    let delta
+    for (let i = 0; i < 20; i++) {
+      delta = (await keyCounts()).map((n, j) => n - before[j])
+      if (delta.join(':') === '2:2') break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    check('二节点与双密钥同时轮询时两把均被使用', delta.join(':') === '2:2', delta.join(':'))
+  } finally {
+    for (const [i, n] of nodes.entries()) await patch(i, { weight: n.weight, enabled: n.enabled, cooldown_until: n.cooldownUntil || '' })
+    await mode(fixture.settings.routing_mode)
   }
-  check("health_rr 也会在健康节点之间轮询", new Set(seen2).size >= 2, JSON.stringify(seen2))
-}
-
-// ---------- 10. 路由模式：round_robin / weighted / fallback 都能跑通
-{
-  const codes = {}
-  for (let i = 0; i < 6; i++) {
-    const r = await chat("auto")
-    const node = r.headers.get("x-gateway-node") || ""
-    codes[node] = (codes[node] || 0) + 1
-  }
-  check("health_rr 下请求被分到多个健康节点", Object.keys(codes).length >= 1, JSON.stringify(codes))
 }
 
 // ---------- 11. 鉴权、脱敏、单把复制及失败后的状态一致性（仅对本地测试数据执行）
@@ -146,7 +182,7 @@ if (["127.0.0.1", "localhost"].includes(new URL(BASE).hostname)) {
   check("兼容 UTF-8 口令请求头", encoded.status === 200)
   check("聚合接口只返回脱敏密钥，且禁止缓存", initial.headers.get("cache-control")?.includes("no-store") && row?.masked === "••••" && data.keys.every((k) => !("key" in k) && k.label !== "ka"))
   const live = await (await adminGet("dashboard?live=1&chain_id=" + data.chainId)).json()
-  check("状态增量不下发设置或上游配置", !live.settings && !live.origins && live.nodes.length === data.nodes.length && live.cursors.every((v) => v.id))
+  check("状态增量不下发设置或上游配置", !live.settings && !live.origins && live.nodes.length === data.nodes.length && live.cursors.every((v) => v.id && typeof v.enabled === 'boolean'))
   const list = await (await fetch(BASE + "/api/gw_keys", { headers: admin })).json()
   check("CRUD 列表不回传上游密钥", list.items.every((item) => !("key" in item)))
   const path = BASE + "/__pb/api/gw/keys/" + row.id + "/copy"

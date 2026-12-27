@@ -1,16 +1,16 @@
 import { useRef, useState } from "react"
 import { CornerDownRight, FileText, ImageIcon, Loader2, Paperclip, Send, Sparkles, X } from "lucide-react"
 
+import { CardEdge } from "./CardEdge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { MAX_ATTACHMENT_COUNT, formatBytes, type useHome } from "@/pages/Home/useHome"
 
-type TestBenchProps = { p: ReturnType<typeof useHome> }
+type TestBenchProps = { p: ReturnType<typeof useHome>; prompt: string; setPrompt: (value: string) => void }
 
-export function TestBench({ p }: TestBenchProps) {
-  const [prompt, setPrompt] = useState("")
+export function TestBench({ p, prompt, setPrompt }: TestBenchProps) {
   const [open, setOpen] = useState(true)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -26,7 +26,7 @@ export function TestBench({ p }: TestBenchProps) {
             type="button"
             role="switch"
             aria-checked={p.testStream}
-            disabled={!p.streamAllowed}
+            disabled={p.testing || !p.streamAllowed}
             title={
               p.streamAllowed
                 ? "这一次测试是否按流式发送（总开关在「网关设置」里）"
@@ -35,7 +35,7 @@ export function TestBench({ p }: TestBenchProps) {
             onClick={() => p.setTestStream(!p.testStream)}
             className={cn(
               "flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-xs transition-colors",
-              p.testStream && p.streamAllowed
+              p.testStream
                 ? "border-primary bg-primary/10 text-primary"
                 : "border-border bg-background text-muted-foreground",
               !p.streamAllowed && "cursor-not-allowed opacity-60",
@@ -47,11 +47,8 @@ export function TestBench({ p }: TestBenchProps) {
                 p.testStream ? "bg-primary" : "bg-muted-foreground",
               )}
             />
-            流式 {p.testStream ? "开" : "关"}
+            SSE 协议 {p.testStream ? "开" : "关"}
           </button>
-          <Badge variant="outline" className="max-w-28 truncate text-xs">
-            {p.activeChain ? p.activeChain.name : "未选择链路"}
-          </Badge>
           {p.testElapsed > 0 ? (
             <Badge variant="outline" className="font-mono text-xs text-primary">
               {p.testElapsed}ms
@@ -59,6 +56,7 @@ export function TestBench({ p }: TestBenchProps) {
           ) : null}
           <button
             type="button"
+            aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
             className="rounded-sm border border-border px-2 py-1 font-mono text-xs text-muted-foreground transition-colors hover:border-primary hover:text-primary"
           >
@@ -67,7 +65,12 @@ export function TestBench({ p }: TestBenchProps) {
         </div>
       </header>
 
-      <div className={cn("grid gap-4 px-4 py-4", !open && "hidden")}>
+      <div className={cn("panel-body grid gap-4", !open && "hidden")}>
+        <label className="flex items-center gap-3 text-sm">测试链路
+          <select aria-label="测试链路" className="h-9 min-w-0 flex-1 rounded-md border bg-card px-2" value={p.activeChainId} onChange={(e) => p.setActiveChainId(e.target.value)} disabled={p.testing}>
+            {p.chains.map((chain) => <option key={chain.id} value={chain.id}>{chain.name}</option>)}
+          </select>
+        </label>
         <div className="space-y-2">
           <label htmlFor="test-prompt" className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
             发送内容
@@ -159,10 +162,9 @@ export function TestBench({ p }: TestBenchProps) {
             </div>
           ) : null}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              className="focus-visible:shadow-focus"
               disabled={p.testing || p.attachmentsUploading > 0 || (!prompt.trim() && p.attachmentsReady === 0)}
               onClick={() => void p.runTest(prompt, p.testStream)}
             >
@@ -171,7 +173,7 @@ export function TestBench({ p }: TestBenchProps) {
               ) : (
                 <Send className="mr-1.5 h-4 w-4" />
               )}
-              {p.testing ? "链路上跑…" : "发送"}
+              {p.testing ? "测试中…" : "发送请求"}
             </Button>
             <Button
               type="button"
@@ -179,7 +181,7 @@ export function TestBench({ p }: TestBenchProps) {
               onClick={() => setPrompt("用一句话介绍你自己")}
             >
               <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-              换个例子
+              填入示例
             </Button>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
               {p.settings.failover_enabled ? "故障转移已开启" : "故障转移已关闭"}
@@ -187,16 +189,16 @@ export function TestBench({ p }: TestBenchProps) {
           </div>
           {p.testStream ? (
             <p className="rounded-sm border border-dashed border-primary/40 bg-primary/5 px-2 py-1.5 font-mono text-xs leading-relaxed text-muted-foreground">
-              已要求上游按事件流返回；转发层会等整段到达后回写，所以这里的逐段显示是整段结果的回放，首字延迟等于整段耗时。
+              测试台汇总上游响应后显示，总耗时不是首字延迟。{!p.legacy && "调用 /v1 可实时接收上游 SSE 分片。"}
             </p>
           ) : null}
         </div>
 
         <div className="rounded-sm border border-dashed border-border bg-background p-3">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">逐跳时间线</p>
+          <p className="break-all font-mono text-xs tracking-widest text-muted-foreground">逐跳时间线{p.testResult && ` · ${p.testResult.chain}`}</p>
           {p.testJumps.length === 0 ? (
             <p className="mt-3 text-sm text-muted-foreground">
-              还没有请求。点「发送」，这里会逐跳显示失败、切换与成功。
+              {p.testing ? "正在等待上游响应…" : "发送请求后，这里会逐跳显示失败、切换与成功。"}
             </p>
           ) : (
             <ol className="mt-2 space-y-1.5">
@@ -223,7 +225,7 @@ export function TestBench({ p }: TestBenchProps) {
                     </p>
                     <p
                       className={cn(
-                        "truncate font-mono text-xs",
+                        "break-words font-mono text-xs",
                         jump.skipped
                           ? "text-muted-foreground"
                           : jump.ok
@@ -248,13 +250,9 @@ export function TestBench({ p }: TestBenchProps) {
             <div className="mt-2 rounded-sm border border-primary/30 bg-card px-2.5 py-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">模型回复</p>
-                {p.replaying ? (
-                  <span className="font-mono text-xs text-primary">逐段回放中…</span>
-                ) : p.testStream ? (
-                  <span className="font-mono text-xs text-muted-foreground">整段已到达</span>
-                ) : null}
+                {!p.legacy && <span className="font-mono text-xs text-muted-foreground">{p.testResult?.sse ? "SSE 汇总" : "非流式响应"}</span>}
               </div>
-              <p className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">{p.testContent}</p>
+              <p data-testid="test-response" className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">{p.testContent}</p>
             </div>
           ) : null}
 
@@ -263,6 +261,7 @@ export function TestBench({ p }: TestBenchProps) {
           ) : null}
         </div>
       </div>
+      <CardEdge motif="mountain" />
     </section>
   )
 }

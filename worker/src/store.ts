@@ -177,16 +177,48 @@ export async function nextCounter(env: Env, key: string): Promise<number> {
 // 一次 D1 往返读取一致的路由快照；不跨请求缓存，停用和封禁立即生效。
 export async function routingSnapshot(env: Env, withOrigins = false) {
   const db = env.DB
-  const [chains, nodes, origins] = await db.batch<Record<string, unknown>>([
+  const [settings, chains, nodes, origins] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM settings WHERE id = 'default'"),
     db.prepare("SELECT * FROM chains ORDER BY sort, rowid"),
     db.prepare("SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid"),
     ...(withOrigins ? [db.prepare("SELECT id, name, enabled FROM origins")] : []),
   ])
   return {
+    settings: mapSettings(settings.results[0] || {}),
     chains: chains.results.map(mapChain),
     nodes: dedupeNodes(nodes.results.map(mapNode)),
     origins: origins?.results.map(mapOrigin) ?? [],
   }
+}
+
+// 单节点链路已确定使用哪个密钥池，可把取号合并到同一批次。多节点只为实际命中的上游取号，
+// 否则节点轮询和密钥轮询周期相同时会一直命中同一把密钥。
+export async function dispatchSnapshot(env: Env, originIds: string[], chainKey: string, settings: Settings) {
+  const pools = new Map<string, { origin: OriginRow; enabled: KeyRow[]; keyTick?: number }>()
+  if (originIds.length === 0) return { pools, tick: 1 }
+  if (originIds.length === 1) {
+    const { origin, enabled, tick } = await originPool(env, originIds[0], settings.key_rotation)
+    if (origin) pools.set(origin.id, { origin, enabled, keyTick: tick })
+    return { pools, tick: 1 }
+  }
+  const db = env.DB
+  const ids = JSON.stringify([...new Set(originIds)])
+  const [origins, keys, nodeCounter] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT * FROM origins WHERE enabled = 1 AND id IN (SELECT value FROM json_each(?))").bind(ids),
+    db.prepare(`SELECT k.* FROM keys k JOIN origins o ON o.id = k.origin
+      WHERE k.enabled = 1 AND o.enabled = 1 AND o.id IN (SELECT value FROM json_each(?)) ORDER BY k.rowid`).bind(ids),
+    ...(settings.routing_mode === "fallback" ? [] : [db.prepare(`INSERT INTO counters (key, value) VALUES (?, 1)
+      ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value`).bind("rr:" + chainKey)]),
+  ])
+  for (const row of origins.results) {
+    const origin = mapOrigin(row)
+    pools.set(origin.id, { origin, enabled: [] })
+  }
+  for (const row of keys.results) {
+    const key = mapKey(row)
+    pools.get(key.origin)?.enabled.push(key)
+  }
+  return { pools, tick: Number(nodeCounter?.results[0]?.value ?? 1) }
 }
 
 // 只读当前候选上游的可用密钥。轮询指针和密钥池在同一事务中取得；单密钥无需写计数器。

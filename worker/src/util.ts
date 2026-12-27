@@ -3,6 +3,7 @@ export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-headers": "authorization, content-type, x-admin-token, x-admin-token-utf8",
   "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "access-control-expose-headers": "x-request-id, x-gateway-node, x-gateway-key, x-gateway-attempts, x-should-retry, retry-after, server-timing",
 }
 
 export function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {

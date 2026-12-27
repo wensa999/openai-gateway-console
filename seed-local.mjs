@@ -1,13 +1,13 @@
 // 本地回归：覆盖 wrangler dev 的本地 D1 测试数据，勿指向实际数据库。
-// 用法：node seed-local.mjs
-const BASE = process.env.GW_BASE || "http://127.0.0.1:8787"
-if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(BASE).hostname)) throw new Error("只允许初始化本机测试库")
+// 用法：GW_BASE=http://127.0.0.1:8787 node seed-local.mjs
+const BASE = process.env.GW_BASE
+if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(BASE)) throw new Error("请用 GW_BASE 显式指定隔离的本机测试库")
 const ADMIN = "test-admin-dev"
 const MOCK = "http://127.0.0.1:8798"
 
 async function api(method, path, body, auth = ADMIN) {
   const res = await fetch(BASE + path, {
-    method,
+    method, redirect: "error",
     headers: { "content-type": "application/json", "x-admin-token": auth },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -25,6 +25,13 @@ async function api(method, path, body, auth = ADMIN) {
 await api("POST", "/api/gw/auth/setup", { token: ADMIN })
 const mode = await api("GET", "/api/gw/auth/status")
 console.log("auth mode:", JSON.stringify(mode.data))
+
+// 仅允许空库或本地模拟种子，避免误覆盖另一个正在开发的网关。
+const { status, data: state } = await api("GET", "/api/gw/dashboard")
+if (status !== 200 || !Array.isArray(state.origins) || !Array.isArray(state.chains) || !Array.isArray(state.keys) ||
+    !state.origins.every(o => o.base_url.startsWith(MOCK + "/")) ||
+    ((state.origins.length || state.chains.length || state.keys.length || state.settings.gateway_key) &&
+      state.settings.gateway_key !== "sk-gw-test-key")) throw new Error("当前不是空库或模拟测试库，未清理配置")
 
 // 清掉旧配置
 for (const coll of ["gw_chain_nodes", "gw_keys", "gw_chains", "gw_origins"]) {

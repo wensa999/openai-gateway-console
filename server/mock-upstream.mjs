@@ -50,6 +50,34 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (name === "binary") {
+      res.writeHead(201, { "content-type": "audio/mpeg", "x-request-id": "mock-binary", "x-ratelimit-remaining-requests": "99" })
+      res.end(Buffer.from([0, 255, 254, 128, 1, 2, 13, 10]))
+      return
+    }
+    if (name === "echo") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(body)
+      return
+    }
+    if (name === "streamslow" || name === "streamidle" || name === "streamactive") {
+      res.writeHead(200, { "content-type": "text/event-stream", "x-request-id": "mock-stream" })
+      res.write(': heartbeat\r\n\r\ndata: {"choices":[{"delta":{"content":"first"}}]}\r\n\r\n')
+      const heartbeat = name === "streamactive" ? setInterval(() => res.write(': ping\r\n\r\n'), 50) : null
+      const timer = setTimeout(() => res.end('data: {"choices":[{"delta":{"content":"last"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'), name === "streamslow" ? 1200 : 15000)
+      res.on('close', () => {
+        clearInterval(heartbeat)
+        clearTimeout(timer)
+        const event = name + (res.writableEnded ? '-ended' : '-cancelled')
+        hits[event] = (hits[event] || 0) + 1
+      })
+      return
+    }
+    if (name === "retryafter") {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "20" })
+      res.end('{"error":{"message":"rate limit","type":"rate_limit_error"}}')
+      return
+    }
     if (name === "quota") {
       const fixture = req.headers.authorization
       if (fixture === "Bearer fake-quota-stream") {
@@ -108,10 +136,11 @@ const server = http.createServer((req, res) => {
     }
     if (name === "slow") {
       // 拖到网关超时之后再回，用来触发节点超时
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         res.writeHead(200, { "content-type": "application/json" })
         res.end(jsonOf("too late", "slow-model"))
       }, 8000)
+      res.on('close', () => clearTimeout(timer))
       return
     }
     if (name === "flaky") {
