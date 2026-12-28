@@ -38,7 +38,8 @@ node seed-local.mjs && ARTIFACT_DIR=.wrangler/gateway-check/ui python tests/cons
 ```
 
 - `pnpm test:gateway` 顺序运行 `test-gateway.mjs`、`test-quota.mjs`、`test-transport.mjs`。覆盖真实模拟命中分布、错误分类、重试、密钥轮换与撤销、额度清理、二进制响应、SSE 首块、取消和空闲超时。此轮通过 42 + 45 + 20 项。
-- `console-smoke.py` 在浅色和深色下遍历 320、390、768、1024、1440px 的六个分区，另测矮屏弹窗、键盘、登录、复制、保存、启停、请求测试、模块下载失败和快速切换等。此轮通过 52 项，截图和 `checks.json` 写入 `ARTIFACT_DIR`。预览路径及旧后端回退通过浏览器拦截模拟，不代表已对真实 PocketBase 实例验收。
+- `console-smoke.py` 在浅色和深色下遍历 320、390、768、1024、1440px 的六个分区，另测矮屏弹窗、键盘、登录、复制、保存、启停、请求测试、模块下载失败和快速切换等。最新界面回归通过 63 项，并核对唯一「晨岚入江」底景位于内容之下、禁用点击、仅使用本地填充形与渐变且不造成横向溢出，卡片与端点卡不含重复山水；桌面侧栏实测 224→约 71→78px 的回弹、偏好持久化、折叠后的键盘与状态可用性，以及手机忽略折叠偏好和 `prefers-reduced-motion` 立即切换；截图和 `checks.json` 写入 `ARTIFACT_DIR`。预览路径及旧后端回退通过浏览器拦截模拟，不代表已对真实 PocketBase 实例验收。
+- `pnpm build` 后本地 Wrangler 偶发热重载不完整，根路径或 `/assets/*` 会短暂返回 404。先确认 `dist/index.html` 与资源存在、核对进程后重启自己的本地 Worker，再开始测试；不要把这种 404 当作构建或源码错误，也不要在回归运行期间重建。
 - 本地 workerd 对完全静默连接可能到下一次写入才感知客户端断开。持续输出时检查取消是否传播；静默流另测空闲超时并核对上游真实断开，不把自然结束当成取消。刻意中断流时本地日志可能出现 `AbortError`。
 
 ## 新旧版本对照

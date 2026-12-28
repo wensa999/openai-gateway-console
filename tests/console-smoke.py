@@ -74,6 +74,9 @@ def check_startup(browser, dashboard):
               page.evaluate("!localStorage.getItem('gw_admin_token') && !window.takeGatewayDashboard") and
               page.evaluate("dashboardStarts[0] === 'loading'") == bool(token))
         if not token:
+            expect(page.locator('.ink-backdrop svg.ink-scene')).to_be_visible()
+            check('login uses the shared decorative ink backdrop', page.locator('.console-layout').count() == 0 and
+                  page.locator('.ink-backdrop').get_attribute('aria-hidden') == 'true')
             page.get_by_label('管理口令', exact=True).fill(ADMIN)
             page.get_by_role('button', name='进入管理台').click()
             ready(page, 'overview')
@@ -145,6 +148,154 @@ def check_lazy_tabs(browser):
     page.context.close()
 
 
+def check_backdrop(page):
+    backdrop = page.locator('.ink-backdrop')
+    expect(backdrop).to_be_visible()
+    result = page.evaluate("""() => {
+        const b = document.querySelector('.ink-backdrop');
+        const box = b.getBoundingClientRect();
+        const style = getComputedStyle(b);
+        const scene = b.querySelector('.ink-scene');
+        const layout = getComputedStyle(document.querySelector('.console-layout'));
+        const ids = new Set([...scene.querySelectorAll('[id]')].map(e => e.id));
+        const uses = [...scene.querySelectorAll('use')];
+        return {
+            covers: box.left <= 0 && box.top <= 0 && box.right >= innerWidth && box.bottom >= innerHeight,
+            passive: style.pointerEvents === 'none',
+            layered: Number(style.zIndex) < Number(layout.zIndex) && layout.zIndex !== 'auto',
+            incomplete: uses.filter(e => !ids.has((e.getAttribute('href') || '').slice(1).split('(')[0])).length,
+            ids: ids.size, art: uses.length,
+            stroked: [...scene.querySelectorAll('*')].filter(e => {
+                const s = getComputedStyle(e); return parseFloat(s.strokeWidth) > 0 && s.stroke !== 'none';
+            }).length,
+            gradients: scene.querySelectorAll('linearGradient, radialGradient').length,
+            backdropCount: document.querySelectorAll('.ink-backdrop').length,
+            hidden: b.getAttribute('aria-hidden'),
+            scenes: [...document.querySelectorAll('.ink-scene')].map(e => e.getBoundingClientRect().height > 0).filter(Boolean).length,
+            localOnly: [...scene.querySelectorAll('use')].every(e => e.getAttribute('href').startsWith('#')),
+        };
+    }""")
+    check('one painted static landscape is the sole backdrop, uses valid local forms',
+          result['covers'] and result['passive'] and result['layered'] and result['hidden'] == 'true' and
+          result['art'] > 20 and result['incomplete'] == 0 and result['stroked'] == 0 and
+          result['gradients'] >= 12 and result['backdropCount'] == 1 and result['localOnly'])
+
+
+def check_sidebar(page):
+    """Desktop Q弹 turn, persistence, keyboard access, and mobile reset — real Edge input."""
+    aside = page.locator('.console-sidebar')
+    toggle = page.locator('.sidebar-toggle')
+    page.set_viewport_size({'width': 1440, 'height': 900})
+    page.evaluate("localStorage.removeItem('gw_sidebar_collapsed')")
+    page.reload()
+    ready(page, 'overview')
+    expect(page.locator('.ink-backdrop')).to_have_count(1)
+    before = aside.evaluate('e => e.getBoundingClientRect().width')
+    icon = page.locator('.sidebar-toggle-icon')
+    check('expanded sidebar has no idle animation', before == 224 and
+          icon.get_attribute('data-pop') == 'false' and aside.get_attribute('data-motion') == 'false' and
+          icon.evaluate('e => getComputedStyle(e).animationName') == 'none')
+
+    # Click with a real pointer, then inspect the actual running grid transition and its
+    # painted frames. Samples are taken before document focus until its frame loop is live.
+    samples = page.evaluate("""async () => {
+        const rail = document.querySelector('.console-sidebar');
+        const layout = rail.parentElement;
+        const width = () => rail.getBoundingClientRect().width;
+        const out = [];
+        const errors = [];
+        await document.fonts.ready;
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+        document.querySelector('.sidebar-toggle').click();
+        await new Promise(requestAnimationFrame);
+        const anim = layout.getAnimations().find(a => a.transitionProperty === 'grid-template-columns');
+        if (!anim) errors.push('missing grid transition');
+        const start = performance.now();
+        await new Promise(resolve => {
+          function frame(now) { out.push(width()); if (now - start < 580) requestAnimationFrame(frame); else resolve(); }
+          frame(start);
+        });
+        const duration = anim && anim.effect.getTiming().duration;
+        let tail;
+        if (anim && duration) {
+          anim.pause();
+          tail = [];
+          for (let i = 8; i <= 15; i++) {
+            anim.currentTime = duration * i / 15;
+            tail.push(width());
+          }
+          anim.finish();
+        }
+        return {out, tail, duration, errors, final: width()};
+    }""")
+    expect(aside).to_have_attribute('data-collapsed', 'true')
+    end = aside.evaluate('e => e.getBoundingClientRect().width')
+    samples['final'] = end
+    settled = (samples['errors'] == [] and abs(end - 78) < .6 and
+               len(samples['out']) >= 12 and max(samples['out']) > 200 and min(samples['out']) < 77.4 and samples['out'][-1] > 77.9 and
+               samples['duration'] == 480 and min(samples['tail']) < 77.4 and samples['tail'][-1] > 77.9 and
+               abs(samples['tail'][-1] - 78) < .6)
+    check('sidebar collapse overshoots gently then settles', settled)
+    check('collapse exposes intent and persists without breaking tabs',
+          toggle.get_attribute('aria-label') == '展开侧栏' and toggle.get_attribute('aria-expanded') == 'false' and
+          page.evaluate("localStorage.gw_sidebar_collapsed") == '1' and
+          page.get_by_role('tab').count() == 6 and
+          all(page.locator('#tab-' + t).get_attribute('title') and page.locator('#tab-' + t).get_attribute('aria-label') for t in TABS) and
+          all(page.locator('.sidebar-tab-label').nth(i).evaluate('e => getComputedStyle(e).maxWidth') == '0px' for i in range(6)))
+    page.reload()
+    ready(page, 'overview')
+    expect(aside).to_have_attribute('data-collapsed', 'true')
+    page.locator('#tab-settings').focus()
+    page.locator('#tab-settings').press('Home')
+    ready(page, 'overview')
+    page.locator('#tab-overview').press('ArrowDown')
+    ready(page, 'upstreams')
+    check('collapsed rail keeps keyboard navigation and restores active tab',
+          aside.evaluate('e => e.getBoundingClientRect().width') == 78 and
+          page.evaluate("document.activeElement.id") == 'tab-upstreams')
+    badge = page.locator('.sidebar-footer')
+    check('collapsed rail keeps status and toggle visible',
+          page.locator('.sidebar-status').get_attribute('title') == '网关已连接' and badge.evaluate('e => {const r=e.getBoundingClientRect(); const s=document.querySelector(".sidebar-toggle").getBoundingClientRect(); return r.bottom <= innerHeight + 1 && s.width >= 34 && s.height >= 34 && s.right <= 78; }'))
+    page.set_viewport_size({'width': 390, 'height': 880})
+    page.wait_for_timeout(200)
+    check('mobile ignores saved collapsed rail', page.locator('.sidebar-footer').evaluate('e => getComputedStyle(e).display') == 'none' and
+          page.locator('.sidebar-tab').count() == 6 and
+          all(page.locator('.sidebar-tab').nth(i).is_visible() for i in range(6)) and
+          page.evaluate('document.documentElement.scrollWidth === innerWidth'))
+    page.set_viewport_size({'width': 1440, 'height': 900})
+    page.wait_for_timeout(160)
+    expect(aside).to_have_attribute('data-collapsed', 'true')
+    page.locator('.sidebar-toggle').focus()
+    page.keyboard.press('Enter')
+    expect(aside).to_have_attribute('data-collapsed', 'false')
+    page.wait_for_timeout(600)
+    check('keyboard expands and resets persisted preference', aside.evaluate('e => Math.round(e.getBoundingClientRect().width)') == 224 and
+          toggle.get_attribute('aria-expanded') == 'true' and page.evaluate("localStorage.gw_sidebar_collapsed") == '0' and
+          page.locator('.sidebar-brand-copy').evaluate('e => getComputedStyle(e).maxWidth') != '0px')
+    # Rapid turns must settle on the last requested state without stray timers or animation.
+    for _ in range(7):
+        toggle.click(no_wait_after=True)
+    page.wait_for_timeout(700)
+    last = aside.get_attribute('data-collapsed')
+    check('rapid collapse toggles settle on final state', abs(aside.evaluate('e => e.getBoundingClientRect().width') - (78 if last == 'true' else 224)) < 1 and
+          aside.get_attribute('data-motion') == 'false' and icon.get_attribute('data-pop') == 'false')
+    page.context.close()
+
+    page, _ = new_page(browser, width=1440)
+    page.emulate_media(reduced_motion='reduce')
+    page.goto(BASE)
+    ready(page, 'overview')
+    aside = page.locator('.console-sidebar')
+    page.locator('.sidebar-toggle').click()
+    transition = page.locator('.console-layout').evaluate('e => getComputedStyle(e).transitionDuration')
+    expect(aside).to_have_attribute('data-collapsed', 'true')
+    width = aside.evaluate('e => e.getBoundingClientRect().width')
+    check('reduced motion switches without waiting', abs(width - 78) < 1 and
+          page.locator('.sidebar-toggle-icon').evaluate('e => getComputedStyle(e).animationName') == 'none' and
+          all(float(value.strip().removesuffix('s')) < .001 for value in transition.split(',')))
+    page.context.close()
+
+
 def check_layout(page):
     for theme in ['light', 'dark']:
         if theme == 'dark':
@@ -166,15 +317,18 @@ def check_layout(page):
                 if overflow:
                     raise AssertionError((theme, width, tab, overflow))
                 if tab == 'overview':
-                    expect(page.locator('.metric-card .card-edge')).to_have_count(4)
-                    # Compare actual note text, not the entire flex item's box.
-                    overlap = page.locator('.metric-card').evaluate_all("""cards => cards.filter(c => {
-                      const e = c.querySelector('.card-edge').getBoundingClientRect();
-                      const range = document.createRange(); range.selectNodeContents(c.children[2]);
-                      const t = range.getBoundingClientRect(); return t.bottom > e.top && t.right > e.left;
+                    expect(page.locator('.metric-card')).to_have_count(4)
+                    expect(page.locator('.card-edge, .endpoint-card svg:not(.lucide)')).to_have_count(0)
+                    # All metric content stays within its surface; only functional Lucide icons remain.
+                    layout_bad = page.locator('.metric-card').evaluate_all("""cards => cards.filter(c => {
+                      const box = c.getBoundingClientRect();
+                      const parts = [...c.children];
+                      return parts.length !== 3 || parts.some(e => {
+                        const r = e.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1;
+                      });
                     }).map(c => c.title)""")
-                    if overlap:
-                        raise AssertionError((theme, width, 'edge overlaps text', overlap))
+                    if layout_bad:
+                        raise AssertionError((theme, width, 'metric content escapes card', layout_bad))
                 if tab == 'upstreams':
                     cards = page.locator('#upstream article')
                     expect(cards).to_have_count(10)
@@ -183,7 +337,7 @@ def check_layout(page):
                         raise AssertionError((theme, width, 'wrong column count', cols))
                 if tab == 'overview' or width in (320, 1440):
                     page.screenshot(path=str(OUT / f'{theme}-{width}-{tab}.png'), full_page=True)
-            check(f'{theme} {width}px, six loaded panels, labels, edges and horizontal fit')
+            check(f'{theme} {width}px, six loaded panels, labels, clean cards and horizontal fit')
     page.get_by_label('切换到浅色').click()
 
 
@@ -354,8 +508,8 @@ def check_actions(page, requests, dashboard):
     check('unsaved key discarded on tab change')
 
     page.locator('#policy header button').click()
-    expect(page.locator('#policy .card-edge')).to_be_hidden()
     expect(page.locator('#policy input')).to_have_count(0)
+    expect(page.locator('#policy .card-edge')).to_have_count(0)
     check('collapsed policy retains summary without large padding', page.locator('#policy .panel-body').evaluate('el => parseFloat(getComputedStyle(el).paddingBottom) < 20'))
     visit(page, 'routing')
     page.set_viewport_size({'width': 560, 'height': 320})
@@ -440,6 +594,13 @@ with sync_playwright() as pw:
           page.evaluate("dashboardStarts.length === 1 && dashboardStarts[0] === 'loading' && !window.takeGatewayDashboard"))
     check('six tabs, garden removed', page.get_by_role('tab').count() == 6 and not page.get_by_text('山水小卷').count())
     check('sections and dialogs lazy', not any(re.search(r'(Panel|panel-controls|TestBench|Drawer|Dialog|InkGarden)-', r) for r in requests))
+    check_backdrop(page)
+    check_sidebar(page)
+    page, requests = new_page(browser)
+    with page.expect_response('**/api/gw/dashboard?*') as refreshed:
+        page.goto(BASE)
+    ready(page, 'overview')
+    dashboard = refreshed.value.json()
     check_layout(page)
     check_actions(page, requests, dashboard)
     check('no third-party resources', all(r.startswith(BASE + '/') for r in requests))

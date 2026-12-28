@@ -1,9 +1,6 @@
 import type { ReactNode } from "react"
 import { Activity, Cable, Network, Settings2, ShieldCheck } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { CardEdge, type EdgeMotif } from "./CardEdge"
-
-const motifs: Record<string, EdgeMotif> = { UPSTREAM: "bamboo", CHAIN: "cloud", LIVE: "lotus", GATEWAY: "lattice", POLICY: "plum" }
 
 const icons = { UPSTREAM: Cable, CHAIN: Network, LIVE: Activity, GATEWAY: Settings2, POLICY: ShieldCheck }
 
@@ -29,7 +26,6 @@ export function PanelCard({ eyebrow, title, aside, children, className }: PanelC
         {aside && <div className="flex flex-wrap items-center gap-2">{aside}</div>}
       </header>
       <div className="panel-body">{children}</div>
-      <CardEdge motif={motifs[eyebrow]} />
     </section>
   )
 }

@@ -1,7 +1,6 @@
 import { useRef, useState } from "react"
 import { CornerDownRight, FileText, ImageIcon, Loader2, Paperclip, Send, Sparkles, X } from "lucide-react"
 
-import { CardEdge } from "./CardEdge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -261,7 +260,6 @@ export function TestBench({ p, prompt, setPrompt }: TestBenchProps) {
           ) : null}
         </div>
       </div>
-      <CardEdge motif="mountain" />
     </section>
   )
 }

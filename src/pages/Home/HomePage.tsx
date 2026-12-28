@@ -3,6 +3,7 @@ import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { GatewayCommandBar } from "@/components/home/GatewayCommandBar"
 import { ConsoleSidebar } from "@/components/home/ConsoleSidebar"
+import { InkBackdrop } from "@/components/home/InkBackdrop"
 import { consoleTabs, readConsoleTab, type ConsoleTab } from "@/lib/consoleTabs"
 import { Overview } from "@/components/home/Overview"
 import type { useHome } from "./useHome"
@@ -75,6 +76,7 @@ export function HomePage(p: ReturnType<typeof useHome>) {
   const status = p.syncError ? "同步异常" : p.loading ? "同步中" : !p.nodes.length ? "待配置" : p.summary.available ? "运行中" : "暂无可用节点"
   return (
     <div className="app-shell">
+      <InkBackdrop quiet />
       <a href="#console-main" className="skip-link" onClick={(event) => { event.preventDefault(); document.getElementById("console-main")?.focus() }}>跳到主要内容</a>
       <div className="console-layout">
         <ConsoleSidebar active={activeTab} onChange={changeTab} online={!p.syncError} loading={p.loading} />
@@ -82,8 +84,8 @@ export function HomePage(p: ReturnType<typeof useHome>) {
           <GatewayCommandBar p={p} />
           <main id="console-main" className="console-main" tabIndex={-1}>
             <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
-              <div><p className="mb-1 font-mono text-[10px] tracking-[.18em] text-primary">CONSOLE / {activeTab.toUpperCase()}</p>
-                <h1 className="font-display text-xl font-semibold tracking-[.08em] sm:text-2xl">{selected.title}</h1>
+              <div>
+                <h1 className="font-display text-xl font-semibold tracking-[.08em] sm:text-2xl">{selected.label}</h1>
                 <p className="mt-2 text-[13px] text-muted-foreground">{selected.description}</p>
               </div>
               {activeTab === "overview" && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs">

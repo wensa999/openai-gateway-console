@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 侧栏宽度用长度型自定义属性驱动，桌面点击折叠时可有轻微过冲。 */
+@property --sidebar-w {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 224px;
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -38,6 +45,9 @@
     --font-calligraphy: "STKaiti", "KaiTi", "Kaiti SC", "FangSong", "STFangsong", "Noto Serif SC", "Songti SC", serif;
     --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace;
     --elev-raised: inset 0 1px 0 hsl(38 50% 100% / .7), 0 3px 6px hsl(30 22% 16% / .05), 0 12px 30px hsl(30 22% 16% / .035);
+    /* 设色山水：松绿、石青、朱砂与古金 */
+    --ink-sun-core: 15 51% 53%;
+    --ink-mist: 42 45% 96%;
   }
   .dark {
     color-scheme: dark;
@@ -66,6 +76,8 @@
     --gold-foreground: 188 28% 10%;
     --seal: 7 62% 56%;
     --elev-raised: inset 0 1px 0 hsl(190 15% 32% / .28), 0 4px 14px rgb(0 0 0 / .18);
+    --ink-sun-core: 33 38% 44%;
+    --ink-mist: 171 25% 52%;
   }
   html { scroll-padding-top: 6.25rem; }
   @screen sm { html { scroll-padding-top: 5rem; } }
@@ -73,18 +85,21 @@
     @apply bg-background font-sans text-foreground antialiased;
     font-variant-numeric: tabular-nums;
     background-image:
-      radial-gradient(ellipse at 10% -8%, hsl(var(--primary) / .075), transparent 48%),
-      radial-gradient(ellipse at 92% 4%, hsl(var(--gold) / .08), transparent 44%),
-      radial-gradient(ellipse at 50% 112%, hsl(var(--primary) / .055), transparent 58%),
-      repeating-linear-gradient(0deg, hsl(32 20% 30% / .018) 0 1px, transparent 1px 4px),
-      repeating-linear-gradient(90deg, hsl(32 20% 30% / .01) 0 1px, transparent 1px 5px);
+      radial-gradient(ellipse at 8% -10%, hsl(172 37% 43% / .12), transparent 46%),
+      radial-gradient(ellipse at 90% 0%, hsl(38 67% 70% / .18), transparent 43%),
+      radial-gradient(ellipse at 62% 110%, hsl(168 37% 54% / .10), transparent 57%),
+      repeating-linear-gradient(0deg, hsl(32 23% 28% / .022) 0 1px, transparent 1px 4px),
+      repeating-linear-gradient(112deg, hsl(35 33% 39% / .022) 0 1px, transparent 1px 13px),
+      repeating-linear-gradient(26deg, hsl(38 30% 92% / .09) 0 1px, transparent 1px 17px);
   }
   .dark body {
     background-image:
-      radial-gradient(ellipse at 10% -8%, hsl(var(--primary) / .08), transparent 48%),
-      radial-gradient(ellipse at 92% 4%, hsl(var(--gold) / .055), transparent 42%),
-      radial-gradient(ellipse at 50% 112%, hsl(var(--primary) / .05), transparent 58%),
-      repeating-linear-gradient(0deg, hsl(42 30% 80% / .013) 0 1px, transparent 1px 4px);
+      radial-gradient(ellipse at 8% -10%, hsl(172 38% 40% / .10), transparent 46%),
+      radial-gradient(ellipse at 91% 0%, hsl(38 41% 45% / .085), transparent 43%),
+      radial-gradient(ellipse at 62% 110%, hsl(170 38% 43% / .075), transparent 57%),
+      repeating-linear-gradient(0deg, hsl(42 30% 80% / .013) 0 1px, transparent 1px 4px),
+      repeating-linear-gradient(112deg, hsl(43 30% 73% / .014) 0 1px, transparent 1px 13px),
+      repeating-linear-gradient(26deg, hsl(175 30% 33% / .016) 0 1px, transparent 1px 17px);
   }
   button:focus-visible, a:focus-visible, select:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
   button:disabled { cursor: not-allowed; }
@@ -138,41 +153,265 @@
       linear-gradient(118deg, #0c2320 0%, #163a34 46%, #244b42 100%);
     box-shadow: inset 0 0 0 1px hsl(40 52% 72% / .16), 0 14px 34px -18px hsl(174 50% 14% / .65);
   }
-  .gate-surface {
-    background-color: hsl(var(--background));
-    background-image:
-      radial-gradient(ellipse at 50% 12%, hsl(var(--gold) / .13), transparent 48%),
-      radial-gradient(ellipse at 12% 88%, hsl(var(--primary) / .10), transparent 46%),
-      repeating-linear-gradient(0deg, hsl(32 20% 30% / .018) 0 1px, transparent 1px 4px);
+  .gate-surface { background-color: hsl(var(--background)); }
+
+  /* 全站唯一的设色山水。色面、受光折面与遮挡关系构成体积，不使用描边。 */
+  .ink-backdrop {
+    position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+    background: hsl(var(--background));
   }
-  .dark .gate-surface {
-    background-image:
-      radial-gradient(ellipse at 50% 12%, hsl(var(--gold) / .07), transparent 48%),
-      radial-gradient(ellipse at 12% 88%, hsl(var(--primary) / .09), transparent 46%),
-      repeating-linear-gradient(0deg, hsl(42 30% 80% / .012) 0 1px, transparent 1px 4px);
-  }
-  .gate-ridge-1 { fill: hsl(var(--primary) / .055); }
-  .gate-ridge-2 { fill: hsl(var(--primary) / .085); }
-  .gate-ridge-3 { fill: hsl(var(--primary) / .12); }
-  .gate-clouds { stroke: hsl(var(--gold) / .24); }
-  .panel-body { @apply relative z-[1] min-w-0 p-4 sm:p-6; padding-bottom: 5.25rem; }
+  .ink-scene { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  .ink-scene * { stroke: none; }
+
+  /* 纸色天际与哑光朱日 */
+  .ib-sky-1 { stop-color: hsl(40 40% 97%); }
+  .ib-sky-2 { stop-color: hsl(42 42% 95%); }
+  .ib-sky-3 { stop-color: hsl(125 21% 91%); }
+  .ib-sky-4 { stop-color: hsl(171 27% 84%); }
+  .ib-grain-field { opacity: .9; }
+  .ib-grain-warm { fill: hsl(31 39% 37% / .09); }
+  .ib-grain-cool { fill: hsl(176 34% 28% / .045); }
+  .ib-halo-in { stop-color: hsl(var(--ink-sun-core) / .17); }
+  .ib-halo-mid { stop-color: hsl(var(--ink-sun-core) / .06); }
+  .ib-halo-out { stop-color: hsl(var(--ink-sun-core) / 0); }
+  .ib-sun-top { stop-color: hsl(15 63% 63% / .91); }
+  .ib-sun-mid { stop-color: hsl(8 57% 51% / .93); }
+  .ib-sun-deep { stop-color: hsl(4 51% 37% / .93); }
+  .ib-sun-disc { opacity: .94; }
+
+  /* 远淡、主峰、中景与两岸：四层湿染，逐一压深 */
+  .ib-distant-a { stop-color: hsl(186 25% 63% / .16); }
+  .ib-distant-b { stop-color: hsl(184 23% 55% / .10); }
+  .ib-distant-c { stop-color: hsl(178 22% 46% / .04); }
+  .ib-far-a { stop-color: hsl(183 28% 52% / .31); }
+  .ib-far-b { stop-color: hsl(178 29% 44% / .26); }
+  .ib-far-c { stop-color: hsl(170 29% 37% / .06); }
+  .ib-mid-a { stop-color: hsl(169 36% 40% / .54); }
+  .ib-mid-b { stop-color: hsl(167 34% 34% / .51); }
+  .ib-mid-c { stop-color: hsl(174 32% 26% / .32); }
+  .ib-bank-a { stop-color: hsl(170 35% 37% / .76); }
+  .ib-bank-b { stop-color: hsl(173 34% 29% / .76); }
+  .ib-bank-c { stop-color: hsl(179 33% 20% / .77); }
+  .ib-ridge-distant { fill: url(#ib-distant-fill); }
+  .ib-ridge-far { fill: url(#ib-far-fill); }
+  .ib-ridge-sun { fill: url(#ib-sun-side-fill); }
+  .ib-ridge-warm { fill: url(#ib-summit-warm); }
+  .ib-ridge-mid { fill: url(#ib-mid-fill); }
+  .ib-bank { fill: url(#ib-bank-fill); }
+  .ib-rim-a { stop-color: hsl(193 26% 69% / .30); }
+  .ib-rim-b { stop-color: hsl(171 28% 60% / 0); }
+  .ib-bank-rim { opacity: .62; }
+  .ib-distant { opacity: .95; }
+  .ib-mist-edge { stop-color: hsl(var(--ink-mist) / 0); }
+  .ib-mist-core { stop-color: hsl(var(--ink-mist) / .78); }
+  .ib-mist-mid { stop-color: hsl(var(--ink-mist) / .40); }
+  .ib-mist { opacity: .56; }
+  .ib-mist-high { opacity: .44; }
+  .ib-mist-low { opacity: .34; }
+
+  /* 坡向水色：背光坡为深石绿，上棱为含暖石青，峰肩只薄染一层赭石。 */
+  .ib-sun-side-a { stop-color: hsl(190 33% 36% / .30); }
+  .ib-sun-side-b { stop-color: hsl(187 30% 38% / .14); }
+  .ib-sun-side-c { stop-color: hsl(180 26% 50% / 0); }
+  .ib-sun-side-d { stop-color: hsl(50 44% 89% / .15); }
+  .ib-sun-side-e { stop-color: hsl(44 52% 91% / .28); }
+  .ib-summit-a { stop-color: hsl(30 48% 63% / .40); }
+  .ib-summit-b { stop-color: hsl(36 40% 70% / .17); }
+  .ib-summit-c { stop-color: hsl(38 38% 72% / 0); }
+  .ib-shoal-edge { stop-color: hsl(190 24% 74% / 0); }
+  .ib-shoal-core { stop-color: hsl(190 23% 71% / .30); }
+
+  /* 湖面与碎金水纹 */
+  .ib-water-clear { stop-color: hsl(174 33% 53% / .025); }
+  .ib-water-mid { stop-color: hsl(173 35% 47% / .18); }
+  .ib-water-deep { stop-color: hsl(180 38% 30% / .31); }
+  .ib-reflection-edge { stop-color: hsl(14 44% 44% / 0); }
+  .ib-reflection-core { stop-color: hsl(14 48% 43% / .32); }
+  .ib-waves { opacity: .8; }
+  .ib-waves path { fill: hsl(40 43% 91% / .44); }
+  .ib-waves .ib-wave-gold { fill: hsl(38 54% 64% / .58); }
+
+  /* 祥云：由几个重叠的椭圆云团压出云腹，背后色偏青，受光面偏暖。 */
+  .ib-cloud-back { fill: hsl(184 29% 42% / .26); }
+  .ib-cloud-body { fill: url(#ib-cloud-fill); }
+  .ib-cloud-top { stop-color: hsl(43 46% 98% / .96); }
+  .ib-cloud-mid { stop-color: hsl(41 34% 92% / .92); }
+  .ib-cloud-shadow { stop-color: hsl(173 30% 62% / .61); }
+  .ib-cloud-belly { fill: hsl(184 27% 42% / .21); }
+  .ib-clouds { opacity: .84; }
+  .ib-clouds-low { opacity: .65; }
+
+  /* 鹤身用青白羽色与朱顶 */
+  .ib-crane-light { stop-color: hsl(42 68% 97% / .97); }
+  .ib-crane-mid { stop-color: hsl(43 32% 81% / .93); }
+  .ib-crane-body { fill: url(#ib-crane-body-fill); }
+  .ib-crane-wing-front { fill: hsl(41 60% 94% / .95); }
+  .ib-crane-wing-edge { fill: hsl(38 37% 83% / .92); }
+  .ib-crane-wing-tip { fill: hsl(186 25% 31% / .90); }
+  .ib-crane-wing-back { fill: hsl(183 31% 31% / .88); }
+  .ib-crane-tail { fill: hsl(183 28% 27% / .88); }
+  .ib-crane-legs { fill: hsl(183 24% 25% / .88); }
+  .ib-crane-red { fill: hsl(6 64% 45% / .97); }
+  .ib-cranes { opacity: .86; }
+
+  /* 梅、松、竹：花瓣、叶片、枝干均为实面 */
+  .ib-plum-branch { fill: hsl(24 29% 23% / .85); }
+  .ib-blossom-light { stop-color: hsl(8 66% 64% / .97); }
+  .ib-blossom-dark { stop-color: hsl(5 59% 40% / .97); }
+  .ib-petal { fill: url(#ib-blossom-fill); }
+  .ib-blossom-heart { fill: hsl(39 59% 56% / .98); }
+  .ib-pine-trunk { fill: hsl(28 26% 21% / .89); }
+  .ib-pine-light { stop-color: hsl(163 34% 42% / .85); }
+  .ib-pine-dark { stop-color: hsl(177 35% 21% / .92); }
+  .ib-pine-festoon { fill: url(#ib-pine-fill); }
+  .ib-pine-mid { fill: hsl(166 32% 32% / .91); }
+  .ib-pine-rim { fill: hsl(41 38% 56% / .38); }
+  .ib-leaf-light { stop-color: hsl(164 36% 42% / .92); }
+  .ib-leaf-dark { stop-color: hsl(179 35% 22% / .94); }
+  .ib-leaf { fill: url(#ib-leaf-fill); }
+  .ib-leaf-gold-light { stop-color: hsl(40 46% 57% / .90); }
+  .ib-leaf-gold-dark { stop-color: hsl(28 43% 34% / .92); }
+  .ib-leaf-gold { fill: url(#ib-leaf-gold-fill); }
+  .ib-bamboo-stem { fill: url(#ib-leaf-fill); }
+  .ib-bamboo-stem-dim { opacity: .68; }
+  .ib-bamboo-node { fill: hsl(37 46% 50% / .80); }
+  .ib-bamboo-right { opacity: .9; }
+  .ib-bamboo-left { opacity: .68; }
+
+  /* 楼阁与轻舟：木石金瓦不照抄金属反光 */
+  .ib-gold-light { stop-color: hsl(38 44% 65%); }
+  .ib-gold-mid { stop-color: hsl(35 38% 46%); }
+  .ib-gold-dark { stop-color: hsl(27 34% 29%); }
+  .ib-pagoda-art { opacity: .84; }
+  .ib-pagoda-base { fill: hsl(177 29% 19% / .88); }
+  .ib-wall-light { stop-color: hsl(41 42% 83%); }
+  .ib-wall-mid { stop-color: hsl(38 32% 65%); }
+  .ib-wall-dark { stop-color: hsl(33 28% 43%); }
+  .ib-pagoda-wall { fill: url(#ib-wall-fill); }
+  .ib-pagoda-wall-shade { fill: hsl(32 34% 21% / .25); }
+  .ib-pagoda-roof { fill: url(#ib-gold-fill); }
+  .ib-pagoda-window { fill: hsl(187 35% 14% / .83); }
+  .ib-pagoda-spire { fill: hsl(35 43% 47% / .92); }
+  .ib-pagoda-orb { fill: hsl(37 51% 57% / .92); }
+  .ib-boat-art { opacity: .9; }
+  .ib-boat-hull { fill: hsl(179 34% 20% / .92); }
+  .ib-boat-hull-light { fill: hsl(38 42% 61% / .34); }
+  .ib-boat-canopy { fill: hsl(172 22% 34% / .94); }
+  .ib-boat-canopy-light { fill: hsl(41 36% 67% / .72); }
+  .ib-boat-figure { fill: hsl(177 28% 23% / .93); }
+  .ib-boat-pole { fill: hsl(28 31% 28% / .92); }
+  .ib-boat-reflection { fill: hsl(22 37% 24% / .19); }
+
+  /* 宣纸水汽在页脚前收淡，不遮蔽正文 */
+  .ib-veil-clear { stop-color: hsl(var(--background) / 0); }
+  .ib-veil-base { stop-color: hsl(var(--background) / .72); }
+
+  .dark .ib-sky-1 { stop-color: hsl(191 22% 10%); }
+  .dark .ib-sky-2 { stop-color: hsl(188 21% 11%); }
+  .dark .ib-sky-3 { stop-color: hsl(184 21% 13%); }
+  .dark .ib-sky-4 { stop-color: hsl(179 24% 18%); }
+  .dark .ib-grain-warm { fill: hsl(39 39% 75% / .068); }
+  .dark .ib-grain-cool { fill: hsl(173 30% 58% / .048); }
+  .dark .ib-halo-in { stop-color: hsl(40 56% 61% / .11); }
+  .dark .ib-halo-mid { stop-color: hsl(39 48% 55% / .05); }
+  .dark .ib-sun-top { stop-color: hsl(39 46% 65% / .49); }
+  .dark .ib-sun-mid { stop-color: hsl(34 43% 48% / .46); }
+  .dark .ib-sun-deep { stop-color: hsl(28 38% 31% / .43); }
+  .dark .ib-sun-disc { opacity: .72; }
+  .dark .ib-distant-a { stop-color: hsl(184 25% 44% / .20); }
+  .dark .ib-distant-b { stop-color: hsl(182 23% 35% / .15); }
+  .dark .ib-distant-c { stop-color: hsl(177 22% 26% / .05); }
+  .dark .ib-far-a { stop-color: hsl(183 26% 39% / .34); }
+  .dark .ib-far-b { stop-color: hsl(177 25% 30% / .31); }
+  .dark .ib-far-c { stop-color: hsl(171 23% 25% / .10); }
+  .dark .ib-mid-a { stop-color: hsl(172 29% 29% / .46); }
+  .dark .ib-mid-b { stop-color: hsl(170 27% 23% / .44); }
+  .dark .ib-mid-c { stop-color: hsl(175 25% 18% / .42); }
+  .dark .ib-bank-a { stop-color: hsl(174 30% 26% / .82); }
+  .dark .ib-bank-b { stop-color: hsl(178 29% 18% / .88); }
+  .dark .ib-bank-c { stop-color: hsl(186 30% 10% / .92); }
+  .dark .ib-rim-a { stop-color: hsl(173 27% 51% / .24); }
+  .dark .ib-rim-b { stop-color: hsl(173 27% 45% / 0); }
+  .dark .ib-bank-rim { opacity: .7; }
+  .dark .ib-sun-side-a { stop-color: hsl(200 34% 5% / .38); }
+  .dark .ib-sun-side-b { stop-color: hsl(196 30% 7% / .18); }
+  .dark .ib-sun-side-c { stop-color: hsl(190 26% 18% / 0); }
+  .dark .ib-sun-side-d { stop-color: hsl(42 29% 72% / .10); }
+  .dark .ib-sun-side-e { stop-color: hsl(42 33% 78% / .18); }
+  .dark .ib-summit-a { stop-color: hsl(31 38% 56% / .26); }
+  .dark .ib-summit-b { stop-color: hsl(35 32% 58% / .10); }
+  .dark .ib-summit-c { stop-color: hsl(35 30% 58% / 0); }
+  .dark .ib-shoal-edge { stop-color: hsl(172 24% 50% / 0); }
+  .dark .ib-shoal-core { stop-color: hsl(170 24% 49% / .16); }
+  .dark .ib-mist-core { stop-color: hsl(180 23% 35% / .58); }
+  .dark .ib-mist-mid { stop-color: hsl(180 23% 34% / .26); }
+  .dark .ib-mist { opacity: .5; }
+  .dark .ib-mist-high { opacity: .35; }
+  .dark .ib-mist-low { opacity: .24; }
+  .dark .ib-water-mid { stop-color: hsl(174 29% 34% / .23); }
+  .dark .ib-water-deep { stop-color: hsl(187 34% 12% / .55); }
+  .dark .ib-reflection-core { stop-color: hsl(36 44% 51% / .22); }
+  .dark .ib-waves path { fill: hsl(38 37% 69% / .22); }
+  .dark .ib-waves .ib-wave-gold { fill: hsl(39 46% 59% / .34); }
+  .dark .ib-cloud-back { fill: hsl(190 25% 10% / .38); }
+  .dark .ib-cloud-top { stop-color: hsl(186 23% 42% / .47); }
+  .dark .ib-cloud-mid { stop-color: hsl(186 22% 28% / .53); }
+  .dark .ib-cloud-shadow { stop-color: hsl(189 26% 14% / .56); }
+  .dark .ib-cloud-belly { fill: hsl(190 26% 9% / .23); }
+  .dark .ib-crane-light { stop-color: hsl(42 35% 80% / .75); }
+  .dark .ib-crane-mid { stop-color: hsl(189 16% 43% / .75); }
+  .dark .ib-crane-wing-front { fill: hsl(40 43% 88% / .69); }
+  .dark .ib-crane-wing-edge { fill: hsl(38 30% 69% / .60); }
+  .dark .ib-crane-wing-tip { fill: hsl(40 43% 70% / .66); }
+  .dark .ib-crane-wing-back { fill: hsl(189 21% 25% / .88); }
+  .dark .ib-crane-tail { fill: hsl(191 25% 13% / .95); }
+  .dark .ib-crane-legs { fill: hsl(191 24% 13% / .95); }
+  .dark .ib-plum-branch { fill: hsl(36 24% 43% / .71); }
+  .dark .ib-blossom-light { stop-color: hsl(8 55% 68% / .85); }
+  .dark .ib-blossom-dark { stop-color: hsl(5 46% 37% / .86); }
+  .dark .ib-blossom-heart { fill: hsl(37 47% 54% / .9); }
+  .dark .ib-pine-trunk { fill: hsl(31 24% 21% / .94); }
+  .dark .ib-pine-light { stop-color: hsl(165 27% 38% / .78); }
+  .dark .ib-pine-dark { stop-color: hsl(180 30% 12% / .91); }
+  .dark .ib-pine-mid { fill: hsl(166 25% 23% / .9); }
+  .dark .ib-pine-rim { fill: hsl(36 28% 44% / .34); }
+  .dark .ib-leaf-light { stop-color: hsl(165 29% 33% / .84); }
+  .dark .ib-leaf-dark { stop-color: hsl(181 28% 11% / .91); }
+  .dark .ib-bamboo-stem-dim { opacity: .7; }
+  .dark .ib-gold-light { stop-color: hsl(40 34% 59%); }
+  .dark .ib-gold-mid { stop-color: hsl(34 30% 40%); }
+  .dark .ib-gold-dark { stop-color: hsl(27 27% 22%); }
+  .dark .ib-wall-light { stop-color: hsl(39 27% 44%); }
+  .dark .ib-wall-mid { stop-color: hsl(37 24% 29%); }
+  .dark .ib-wall-dark { stop-color: hsl(32 23% 17%); }
+  .dark .ib-pagoda-base { fill: hsl(187 29% 8% / .92); }
+  .dark .ib-pagoda-wall-shade { fill: hsl(190 32% 7% / .3); }
+  .dark .ib-pagoda-window { fill: hsl(39 42% 58% / .47); }
+  .dark .ib-boat-hull { fill: hsl(189 31% 10% / .95); }
+  .dark .ib-boat-hull-light { fill: hsl(40 39% 56% / .30); }
+  .dark .ib-boat-canopy { fill: hsl(184 20% 18% / .96); }
+  .dark .ib-boat-canopy-light { fill: hsl(38 27% 42% / .6); }
+  .dark .ib-boat-figure { fill: hsl(190 25% 10% / .97); }
+  .dark .ib-boat-pole { fill: hsl(35 31% 46% / .8); }
+  .dark .ib-boat-reflection { fill: hsl(37 42% 48% / .15); }
+  .dark .ib-veil-base { stop-color: hsl(var(--background) / .80); }
+  .ink-backdrop-quiet .ib-plum { opacity: .8; }
+  .ink-backdrop-quiet .ib-cranes { opacity: .72; }
+  .ink-backdrop-quiet .ib-clouds { opacity: .7; }
+  .ink-backdrop-quiet .ib-sun-disc { opacity: .85; }
+  .dark .ink-backdrop-quiet .ib-sun-disc { opacity: .64; }
+  .ink-backdrop-quiet .ib-sun-top { stop-color: hsl(15 55% 62% / .77); }
+  .ink-backdrop-quiet .ib-sun-mid { stop-color: hsl(8 49% 50% / .81); }
+  .ink-backdrop-quiet .ib-sun-deep { stop-color: hsl(4 44% 36% / .82); }
+  .dark .ink-backdrop-quiet .ib-sun-top { stop-color: hsl(39 42% 63% / .40); }
+  .dark .ink-backdrop-quiet .ib-sun-mid { stop-color: hsl(34 39% 46% / .37); }
+  .dark .ink-backdrop-quiet .ib-sun-deep { stop-color: hsl(28 33% 30% / .3); }
+  .panel-body { @apply relative z-[1] min-w-0 p-4 sm:p-6; }
+  .panel-body > .grid:only-child > .surface.panel-card { box-shadow: inset 0 0 0 1px hsl(var(--gold) / .074); }
   .panel-body > * { min-width: 0; }
   .panel-body:has(> .hidden:only-child) { display: none; }
   .panel-card:has(> header [aria-expanded='false']) > .panel-body { padding-block: 0.75rem; }
-  .panel-card:has(> header [aria-expanded='false'], .panel-body:empty, .panel-body.hidden, .panel-body > .hidden:only-child) > .card-edge { display: none; }
   .panel-card > header { z-index: 1; }
-  @media (min-width: 1024px) {
-    /* 长面板的底纹在折页以下，标题两侧用细金线与菱花收边。 */
-    .panel-card > header::after {
-      content: ""; flex: 1; height: 12px; margin: 0 1rem;
-      color: hsl(var(--gold) / .32);
-      background: linear-gradient(currentColor, currentColor) left center / calc(50% - 10px) 1px no-repeat,
-        linear-gradient(currentColor, currentColor) right center / calc(50% - 10px) 1px no-repeat,
-        repeating-linear-gradient(45deg, transparent 0 3px, currentColor 3px 4px) center / 12px 12px no-repeat;
-      clip-path: polygon(0 45%, calc(50% - 6px) 45%, 50% 0, calc(50% + 6px) 45%, 100% 45%, 100% 55%, calc(50% + 6px) 55%, 50% 100%, calc(50% - 6px) 55%, 0 55%);
-    }
-    .panel-card > header > div:last-child { order: 1; }
-  }
   .panel-body:empty { display: none; }
   .panel-body article, .panel-body li[draggable] { @apply rounded-lg bg-card transition-colors hover:border-primary/30 hover:shadow-none; }
   .dialog-paper { box-shadow: inset 0 0 0 1px hsl(var(--gold) / .1), 0 28px 80px -24px rgb(18 22 18 / .35); }
@@ -191,49 +430,93 @@
   .panel-body [role='switch'][aria-checked='true'] { @apply border-transparent; }
   .panel-body .tracking-widest { letter-spacing: .035em; }
   .app-shell { min-height: 100vh; }
-  .console-layout { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100vh; }
-  .console-sidebar { position: sticky; top: 0; display: flex; flex-direction: column; height: 100dvh; overflow-y: auto; padding: 28px 16px 18px; background: hsl(var(--card)); border-right: 1px solid hsl(var(--border)); }
+  .console-layout { --sidebar-w: 224px; position: relative; z-index: 10; display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }
+  .console-layout:has(> .console-sidebar[data-collapsed="true"]) { --sidebar-w: 78px; }
+  .console-sidebar {
+    position: sticky; top: 0; display: flex; flex-direction: column; height: 100dvh;
+    overflow-x: hidden; overflow-y: auto; padding: 28px 16px 18px; border-right: 1px solid hsl(var(--border));
+    background-color: hsl(var(--card));
+    background-image:
+      radial-gradient(ellipse at 12% 2%, hsl(var(--gold) / .085), transparent 36%),
+      repeating-linear-gradient(45deg, hsl(var(--gold) / .035) 0 1px, transparent 1px 19px),
+      repeating-linear-gradient(-45deg, hsl(var(--gold) / .027) 0 1px, transparent 1px 19px),
+      linear-gradient(180deg, hsl(var(--primary) / .025), transparent 32%, hsl(var(--gold) / .03));
+    box-shadow: inset -1px 0 0 hsl(var(--gold) / .12), 10px 0 32px -24px hsl(174 39% 16% / .28);
+  }
+  .console-sidebar > * { position: relative; z-index: 1; }
   .sidebar-brand { display: flex; align-items: center; gap: 14px; padding: 0 8px; }
-  .brand-seal { display: grid; align-content: center; width: 40px; height: 48px; border: 1px solid hsl(var(--seal)); outline: 1px solid hsl(var(--seal) / .35); outline-offset: 3px; border-radius: 3px; color: hsl(var(--seal)); font: 18px/1.1 var(--font-calligraphy); text-align: center; }
-  .sidebar-rule { display: flex; align-items: center; gap: 6px; margin: 28px 0 22px; color: hsl(var(--muted-foreground)); font: 11px var(--font-display); white-space: nowrap; letter-spacing: .08em; }
-  .sidebar-rule::before, .sidebar-rule::after { content: ""; flex: 1; height: 1px; background: hsl(var(--gold) / .3); }
-  .sidebar-tabs { display: flex; flex-direction: column; gap: 7px; }
-  .sidebar-tab { position: relative; display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 13px; border: 1px solid transparent; border-radius: 6px; text-align: left; color: hsl(var(--muted-foreground)); }
+  .sidebar-brand-copy { min-width: 0; max-width: 150px; overflow: hidden; white-space: nowrap; }
+  .sidebar-status-text { max-width: 120px; overflow: hidden; white-space: nowrap; }
+  .brand-seal { display: grid; align-content: center; flex: none; width: 40px; height: 48px; border: 1px solid hsl(var(--seal)); outline: 1px solid hsl(var(--seal) / .35); outline-offset: 3px; border-radius: 3px; color: hsl(var(--seal)); font: 18px/1.1 var(--font-calligraphy); text-align: center; }
+  .sidebar-tabs { display: flex; flex-direction: column; gap: 7px; margin-top: 26px; }
+  .sidebar-tab {
+    position: relative; display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 13px;
+    border: 1px solid transparent; border-radius: 6px; text-align: left; color: hsl(var(--muted-foreground));
+  }
   .sidebar-tab:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
-  .sidebar-tab.is-active { border-color: hsl(var(--primary) / .22); background: hsl(var(--primary) / .07); color: hsl(var(--primary)); }
+  .sidebar-tab.is-active { border-color: hsl(var(--primary) / .22); background: hsl(var(--primary) / .08); color: hsl(var(--primary)); }
   .sidebar-tab.is-active::before { content: ""; position: absolute; left: -1px; width: 3px; height: 24px; border-radius: 2px; background: hsl(var(--seal)); }
-  .sidebar-tab-label { font-size: 14px; font-weight: 600; }
-  .sidebar-tab-label small { display: block; margin-top: 3px; font: 10px var(--font-display); letter-spacing: .16em; opacity: .75; }
-  .sidebar-tab-number { margin-left: auto; font: 10px var(--font-mono); opacity: .5; }
-  .sidebar-footer { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 18px 8px 0; border-top: 1px solid hsl(var(--border)); color: hsl(var(--muted-foreground)); font-size: 11px; }
+  .sidebar-tab-icon { flex: none; width: 19px; height: 19px; }
+  .sidebar-tab-label { min-width: 0; max-width: 160px; overflow: hidden; white-space: nowrap; font-size: 14px; font-weight: 600; line-height: 1.25; }
+  .sidebar-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto;
+    padding: 18px 4px 0 8px; border-top: 1px solid hsl(var(--border)); color: hsl(var(--muted-foreground)); font-size: 11px;
+  }
+  .sidebar-status { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
+  .sidebar-toggle {
+    display: grid; flex: none; place-items: center; width: 34px; height: 34px; border: 1px solid hsl(var(--border)); border-radius: 7px;
+    background: hsl(var(--card) / .82); color: hsl(var(--primary)); box-shadow: 0 1px 2px hsl(174 30% 17% / .07);
+  }
+  .sidebar-toggle:hover { border-color: hsl(var(--primary) / .45); background: hsl(var(--accent)); }
+  /* 不把按压缩放放在带 border 的按钮本身：Chrome 会将它提升为动画合成层，令边框首帧闪跳。 */
+  .sidebar-toggle-icon { display: block; }
+  .sidebar-toggle-icon > svg { display: block; }
+  .sidebar-toggle-icon > svg { width: 17px; height: 17px; stroke-width: 1.8; }
+  @media (min-width: 768px) {
+    /* 折叠成图标轨：只收文字，六个分区、状态点与折叠按钮仍可达。 */
+    .console-sidebar[data-collapsed="true"] { padding-inline: 10px; }
+    .console-sidebar[data-collapsed="true"] .sidebar-brand { justify-content: center; gap: 0; padding-inline: 0; }
+    .console-sidebar[data-collapsed="true"] .sidebar-brand-copy { max-width: 0; opacity: 0; transform: translateX(-8px); }
+    .console-sidebar[data-collapsed="true"] .sidebar-tab { justify-content: center; gap: 0; padding-inline: 0; min-height: 56px; }
+    .console-sidebar[data-collapsed="true"] .sidebar-tab-label { max-width: 0; opacity: 0; transform: translateX(-6px); }
+    .console-sidebar[data-collapsed="true"] .sidebar-footer { flex-direction: column; justify-content: center; gap: 10px; padding-inline: 0; }
+    .console-sidebar[data-collapsed="true"] .sidebar-status { justify-content: center; gap: 0; }
+    .console-sidebar[data-collapsed="true"] .sidebar-status-text { max-width: 0; opacity: 0; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    /* 回弹只跟手：data-motion 仅在用户切换后的短窗内出现，初次加载、跨断点不动。 */
+    /* 直接过渡轨道尺寸而不是注册变量 --sidebar-w：后者在本机 Chromium 上折叠方向偶发整段跳变。 */
+    .console-layout:has(> .console-sidebar[data-motion="true"]) { transition: grid-template-columns 480ms cubic-bezier(.26, 1.38, .46, 1); }
+    .console-sidebar[data-motion="true"] .sidebar-brand, .console-sidebar[data-motion="true"] .sidebar-tab { transition: gap 380ms cubic-bezier(.26, 1.38, .46, 1), padding 380ms cubic-bezier(.26, 1.38, .46, 1), min-height 300ms ease-out; }
+    .console-sidebar[data-motion="true"] .sidebar-tabs { transition: margin 380ms cubic-bezier(.26, 1.38, .46, 1), gap 360ms cubic-bezier(.26, 1.38, .46, 1); }
+    .console-sidebar[data-motion="true"] .sidebar-footer { transition: margin 360ms ease-out, padding 380ms cubic-bezier(.26, 1.38, .46, 1), gap 380ms cubic-bezier(.26, 1.38, .46, 1); }
+    .console-sidebar[data-motion="true"] .sidebar-brand-copy, .console-sidebar[data-motion="true"] .sidebar-tab-label { transition: max-width 400ms cubic-bezier(.26, 1.38, .46, 1), opacity 220ms ease, transform 400ms cubic-bezier(.26, 1.38, .46, 1); }
+    .console-sidebar[data-motion="true"] .sidebar-status-text { transition: max-width 340ms cubic-bezier(.26, 1.38, .46, 1), opacity 200ms ease; }
+    .sidebar-toggle-icon[data-pop="true"] { animation: sidebar-pop 340ms cubic-bezier(.26, 1.45, .42, 1) both; }
+  }
+  @keyframes sidebar-pop {
+    0% { opacity: .72; transform: scale(.82) rotate(-6deg); }
+    55% { opacity: 1; transform: scale(1.1) rotate(3deg); }
+    100% { opacity: 1; transform: scale(1) rotate(0); }
+  }
   .console-workspace { min-width: 0; display: flex; flex-direction: column; }
   .console-main { width: 100%; max-width: 1380px; margin: 0 auto; padding: 30px clamp(16px, 3vw, 48px) 40px; flex: 1; outline: none; }
-  .console-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 0 clamp(16px, 3vw, 48px); padding: 16px 0; border-top: 1px solid hsl(var(--border)); color: hsl(var(--muted-foreground)); font-size: 11px; }
+  .console-footer {
+    position: relative; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+    margin: 0 clamp(16px, 3vw, 48px); padding: 16px 0; border-top: 1px solid hsl(var(--gold) / .28);
+    color: hsl(var(--foreground) / .82); font-size: 12px; text-shadow: 0 1px 8px hsl(var(--background) / .85);
+  }
   .command-bar { background: hsl(var(--card)); }
   .skip-link { position: fixed; top: -80px; left: 16px; z-index: 150; padding: 10px 16px; background: hsl(var(--card)); border: 1px solid hsl(var(--primary)); }
   .skip-link:focus { top: 12px; }
-  .card-edge { position: absolute; inset: auto 0 0 auto; width: 180px; height: 92px; overflow: hidden; color: hsl(var(--primary)); opacity: .32; pointer-events: none; }
-  .card-edge svg { width: 100%; height: 100%; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
-  .edge-seal { color: hsl(var(--seal)); }
-  .edge-pollen { fill: hsl(var(--card)); }
-  .edge-corner { position: absolute; right: 6px; bottom: 6px; width: 16px; height: 16px; border-right: 1px solid hsl(var(--gold)); border-bottom: 1px solid hsl(var(--gold)); }
   .metric-card { min-height: 158px; padding: 16px; }
-  .metric-card > :not(.card-edge) { position: relative; z-index: 1; }
-  .metric-card .card-edge { width: 105px; height: 54px; opacity: .33; }
-  .card-edge .edge-seal { fill: hsl(var(--seal) / .42); }
-  .card-edge-plum .edge-seal { fill: currentColor; }
-  .card-edge svg path { vector-effect: non-scaling-stroke; }
-  .dark .card-edge { opacity: .42; }
-  @media (max-width: 479px), (min-width: 1024px) and (max-width: 1279px) {
-    .metric-card { padding-bottom: 46px; }
-    .metric-card .card-edge { width: 84px; height: 43px; }
-  }
+  .metric-card > * { position: relative; z-index: 1; }
   @media (min-width: 768px) and (max-width: 1099px) {
-    .console-layout { grid-template-columns: 175px minmax(0, 1fr); }
+    .console-layout { --sidebar-w: 175px; }
     .console-sidebar { padding-inline: 11px; }
     .sidebar-brand { gap: 11px; padding-inline: 4px; }
-    .sidebar-brand strong + span { letter-spacing: .06em; font-size: 9px; }
-    .sidebar-tab-number { display: none; }
+    .sidebar-brand strong + span { letter-spacing: .04em; font-size: 9px; }
+    .sidebar-tabs { margin-top: 22px; }
   }
   [role='tabpanel'][hidden] { display: none !important; }
   @media (max-width: 767px) {
@@ -241,16 +524,16 @@
     .console-sidebar { top: -56px; z-index: 35; height: auto; padding: 0 10px 6px; border-right: 0; border-bottom: 1px solid hsl(var(--border)); }
     .sidebar-brand { height: 56px; gap: 12px; padding-inline: 9px; }
     .sidebar-brand strong { font-size: 18px; }
-    .sidebar-brand strong + span { display: inline; margin-left: 12px; }
+    .sidebar-brand-copy { max-width: none; display: flex; align-items: baseline; }
+    .sidebar-brand-copy > span { margin: 0 0 0 12px; font-size: 10px; letter-spacing: .04em; }
     .brand-seal { height: 32px; width: 30px; font-size: 13px; }
-    .sidebar-rule, .sidebar-footer, .sidebar-tab-label small, .sidebar-tab-number { display: none; }
-    .sidebar-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding-top: 5px; }
+    .sidebar-footer { display: none; }
+    .sidebar-tabs { margin-top: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding-top: 5px; }
     .sidebar-tab { min-height: 40px; justify-content: center; gap: 6px; padding: 5px 2px; }
     .sidebar-tab-label { font-size: 12px; }
-    .sidebar-tab svg { width: 16px; }
+    .sidebar-tab-icon { width: 16px; height: 16px; }
     .console-main { padding-top: 18px; }
     .metric-card { min-height: 134px; padding-top: 12px; padding-inline: 10px; }
-    .metric-card .card-edge { width: 84px; height: 43px; }
     .toolbar-action { padding-inline: 8px; }
   }
   @media (min-width: 610px) and (max-width: 767px) { .sidebar-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
