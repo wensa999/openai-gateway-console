@@ -196,8 +196,8 @@ def check_sidebar(page):
           icon.get_attribute('data-pop') == 'false' and aside.get_attribute('data-motion') == 'false' and
           icon.evaluate('e => getComputedStyle(e).animationName') == 'none')
 
-    # Click with a real pointer, then inspect the actual running grid transition and its
-    # painted frames. Samples are taken before document focus until its frame loop is live.
+    # Sample the transition at the click as well as on subsequent frames. By the
+    # next rAF a 60 Hz display may already be below 200px on this easing curve.
     samples = page.evaluate("""async () => {
         const rail = document.querySelector('.console-sidebar');
         const layout = rail.parentElement;
@@ -207,6 +207,8 @@ def check_sidebar(page):
         await document.fonts.ready;
         for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
         document.querySelector('.sidebar-toggle').click();
+        await Promise.resolve();
+        out.push(width());
         await new Promise(requestAnimationFrame);
         const anim = layout.getAnimations().find(a => a.transitionProperty === 'grid-template-columns');
         if (!anim) errors.push('missing grid transition');
@@ -235,6 +237,8 @@ def check_sidebar(page):
                len(samples['out']) >= 12 and max(samples['out']) > 200 and min(samples['out']) < 77.4 and samples['out'][-1] > 77.9 and
                samples['duration'] == 480 and min(samples['tail']) < 77.4 and samples['tail'][-1] > 77.9 and
                abs(samples['tail'][-1] - 78) < .6)
+    if not settled:
+        print('SIDEBAR_SAMPLES', json.dumps(samples, ensure_ascii=False), flush=True)
     check('sidebar collapse overshoots gently then settles', settled)
     check('collapse exposes intent and persists without breaking tabs',
           toggle.get_attribute('aria-label') == '展开侧栏' and toggle.get_attribute('aria-expanded') == 'false' and
@@ -490,11 +494,40 @@ def check_actions(page, requests, dashboard):
     details.click()
     expect(item.get_by_text(re.compile('可用模型'))).to_be_visible()
     item.get_by_role('button', name='模型', exact=True).click()
+    probe_count = lambda: sum(r.endswith('/models/probe') for r in requests)
+    single = dialog.get_by_role('button', name='测活模型：m-good', exact=True)
+    single.click()
+    expect(dialog.get_by_text(re.compile('可能产生上游费用'))).to_be_visible()
+    dialog.get_by_role('button', name='取消测活').click()
+    check('model probe requires confirmation before billing', probe_count() == 0)
+    single.click()
+    dialog.get_by_role('button', name='确认测活').click()
+    expect(dialog.get_by_text(re.compile('可用 · HTTP 200'))).to_be_visible()
+    expect(dialog.get_by_role('button', name='m-good', exact=True)).to_have_attribute('aria-pressed', 'false')
+    check('single probe shows latency without selecting a model', probe_count() == 1)
+    for model in ['m-good', 'probe-invalid']:
+        dialog.get_by_role('button', name=model, exact=True).click()
+    dialog.get_by_role('button', name=re.compile('测活所选')).click()
+    dialog.get_by_role('button', name='确认测活').click()
+    expect(dialog.get_by_role('status')).to_contain_text('1 成功 / 1 失败')
+    expect(dialog.get_by_text(re.compile('上游返回错误'))).to_be_visible()
+    check('batch probes mixed responses, mobile drawer fits', probe_count() == 3 and
+          dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1'))
+    # 首个请求延迟，第二个请求必须留在队列里，点击停止后不得发出。
+    for model in ['probe-invalid', 'm-good', 'probe-delay', 'm-good']:
+        dialog.get_by_role('button', name=model, exact=True).click()
+    dialog.get_by_role('button', name=re.compile('测活所选')).click()
+    with page.expect_request('**/models/probe'):
+        dialog.get_by_role('button', name='确认测活').click()
+    dialog.get_by_role('button', name='停止测活').click()
+    expect(dialog.get_by_role('status')).to_contain_text('测活已停止')
+    check('stop cancels remaining probe queue', probe_count() == 4)
+    dialog.get_by_role('button', name='probe-delay', exact=True).click()
     dialog.get_by_placeholder('手填模型名，回车加入').fill('m-good')
     dialog.get_by_placeholder('手填模型名，回车加入').press('Enter')
     dialog.get_by_role('button', name=re.compile('加入调用链')).click()
     expect(page.get_by_text('这些模型已经在当前链路里了')).to_be_visible()
-    expect(dialog.get_by_role('button', name='m-good')).to_have_attribute('aria-pressed', 'true')
+    expect(dialog.get_by_role('button', name='m-good', exact=True)).to_have_attribute('aria-pressed', 'true')
     close_dialog(page)
     check('upstream probe and duplicate model selection retained')
     search.fill('')
@@ -543,6 +576,27 @@ def check_actions(page, requests, dashboard):
     weight.press('Enter')
     expect(weight).to_have_value('1')
     check('invalid weight restored')
+    selection = page.get_by_label('选择链路', exact=True)
+    initial = selection.input_value()
+    with page.expect_response(lambda r: r.url.endswith('/api/gw_chains') and r.request.method == 'POST') as created:
+        page.get_by_role('button', name='新建链路', exact=True).click()
+    chain_id = created.value.json()['id']
+    expect(selection).to_have_value(chain_id)
+    remove = page.get_by_role('button', name='删除链路', exact=True)
+    remove.click()
+    expect(dialog).to_contain_text('及其 0 个节点')
+    expect(dialog).to_contain_text('默认链路')
+    dialog.get_by_role('button', name='取消', exact=True).click()
+    expect(selection).to_have_value(chain_id)
+    check('deletion cancel leaves current chain selected', not any('/gw_chains/' + chain_id + '?' in r for r in requests))
+    remove.click()
+    with page.expect_response(lambda r: '/gw_chains/' + chain_id in r.url and r.request.method == 'DELETE') as deleted:
+        dialog.get_by_role('button', name='确认删除').click()
+    expect(dialog).to_be_hidden()
+    expect(selection).to_have_value(initial)
+    expect(selection.locator('option')).to_have_count(len(dashboard['chains']))
+    expect(weight).to_have_value('1')
+    check('delete switches to remaining chain with live nodes', deleted.value.ok and 'expected_nodes=0' in deleted.value.url)
     visit(page, 'playground')
     prompt = page.locator('#test-prompt')
     prompt.fill('draft stays across tabs')

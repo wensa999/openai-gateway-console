@@ -28,14 +28,41 @@ function jsonOf(content, model = "mock-model") {
 const server = http.createServer((req, res) => {
   const path = (req.url || "").split("?")[0]
   let body = ""
+  req.setEncoding("utf8")
   req.on("data", (c) => (body += c))
   req.on("end", () => {
     const name = path.split("/")[1] || "root"
     hits[name] = (hits[name] || 0) + 1
+    if (path === "/good/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ data: [{ id: "m-good" }, { id: "probe-invalid" }, { id: "probe-delay" }] }))
+      return
+    }
     let wantStream = false
     try {
       const input = JSON.parse(body)
       wantStream = input.stream === true
+      if (name === "good" && input.model?.startsWith("probe-")) {
+        const route = path === "/good/v1/chat/completions" && req.method === "POST"
+        const valid = route && input.stream === false && input.max_tokens === 16 && input.messages?.length === 1
+        if (!valid || !["Bearer ka", "Bearer kb"].includes(req.headers.authorization)) {
+          res.writeHead(400).end("unexpected probe request")
+          return
+        }
+        hits[input.model] = (hits[input.model] || 0) + 1
+        if (req.headers.authorization === "Bearer kb") hits.probeB = (hits.probeB || 0) + 1
+        res.setHeader("content-type", "application/json")
+        if (input.model === "probe-invalid") return res.end(JSON.stringify({ error: { message: "private mock error" } }))
+        if (input.model === "probe-empty") return res.end(jsonOf(""))
+        if (input.model === "probe-oversize") return res.end(jsonOf("x".repeat(66000)))
+        if (input.model === "probe-delay") {
+          const timer = setTimeout(() => res.end(jsonOf("OK")), 3500)
+          res.on("close", () => clearTimeout(timer))
+          return
+        }
+        if (input.model === "probe-limit") return res.writeHead(429).end("private mock error")
+        return res.end(jsonOf("OK", input.model))
+      }
       if (name === "good" && input.model === "m-keys") {
         if (req.headers.authorization === "Bearer ka") hits.keyA = (hits.keyA || 0) + 1
         if (req.headers.authorization === "Bearer kb") hits.keyB = (hits.keyB || 0) + 1
@@ -56,6 +83,8 @@ const server = http.createServer((req, res) => {
       return
     }
     if (name === "echo") {
+      if (req.headers["content-encoding"]) res.setHeader("x-request-id", "unexpected-encoding")
+      if (path.endsWith("/moderations")) res.setHeader("cache-control", "no-transform")
       res.writeHead(200, { "content-type": "application/json" })
       res.end(body)
       return

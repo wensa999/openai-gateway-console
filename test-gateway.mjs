@@ -44,6 +44,41 @@ async function streamChat(model) {
   return { status: res.status, headers: res.headers, text }
 }
 
+// 只复用预检，不在客户端缓存模型和授权结果。两种 API 前缀保持一致。
+{
+  for (const prefix of ['/v1', '/api/gw/v1']) {
+    const r = await fetch(BASE + prefix + '/chat/completions', {
+      method: 'OPTIONS', redirect: 'error', headers: {
+        origin: 'https://example.org', 'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization,content-type',
+      },
+    })
+    check(prefix + ' 预检可复用', r.status === 204 && r.headers.get('access-control-max-age') === '7200' &&
+      r.headers.get('access-control-allow-headers').includes('authorization'))
+  }
+  const admin = await fetch(BASE + '/api/gw/dashboard', { method: 'OPTIONS', redirect: 'error' })
+  check('管理接口不延长预检有效期', !admin.headers.has('access-control-max-age'))
+  const models = async () => {
+    const r = await fetch(BASE + '/v1/models', { redirect: 'error' })
+    assert.equal(r.status, 200)
+    assert.match(r.headers.get('cache-control'), /no-store/)
+    assert.match(r.headers.get('server-timing'), /models;dur=\d+/)
+    const { data } = await r.json()
+    return data.map(m => m.id)
+  }
+  const origin = fixture.origins.find(o => o.name === 'g3')
+  const before = await models()
+  assert.ok(origin.enabled && before.includes('m-g3') && before.includes('rr3'))
+  try {
+    await fixtureApi('gw_origins/' + origin.id, { enabled: false })
+    const list = await models()
+    check('模型列表立即排除已停用上游且保留链路', !list.includes('m-g3') && list.includes('rr3'))
+  } finally {
+    await fixtureApi('gw_origins/' + origin.id, { enabled: true })
+  }
+  assert.deepEqual(await models(), before)
+}
+
 // ---------- 1. 403 HTML 边缘网关错误：必须跳过该节点、由后面的正常节点答话 ----------
 {
   const r = await chat("auto")
@@ -165,6 +200,19 @@ async function streamChat(model) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     check('二节点与双密钥同时轮询时两把均被使用', delta.join(':') === '2:2', delta.join(':'))
+
+    // 并发争抢同一条链路，过期的预测不得让未命中上游的密钥指针前进。
+    const start = await keyCounts()
+    const replies = await Promise.all(Array.from({ length: 16 }, () => chat('rr3')))
+    const routes = replies.map(r => r.headers.get('x-gateway-node'))
+    check('并发请求按真实节点号均分', replies.every(r => r.status === 200 && r.headers.get('x-gateway-attempts') === '1') &&
+      labels.slice(0, 2).every(label => routes.filter(n => n === label).length === 8))
+    for (let i = 0; i < 40; i++) {
+      delta = (await keyCounts()).map((n, j) => n - start[j])
+      if (delta.reduce((sum, n) => sum + n, 0) >= 8) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    check('并发切换时只轮换实际命中的密钥池', delta.join(':') === '4:4', delta.join(':'))
   } finally {
     for (const [i, n] of nodes.entries()) await patch(i, { weight: n.weight, enabled: n.enabled, cooldown_until: n.cooldownUntil || '' })
     await mode(fixture.settings.routing_mode)

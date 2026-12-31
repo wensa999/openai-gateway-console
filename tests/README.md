@@ -37,10 +37,36 @@ node seed-local.mjs && pnpm test:gateway
 node seed-local.mjs && ARTIFACT_DIR=.wrangler/gateway-check/ui python tests/console-smoke.py
 ```
 
-- `pnpm test:gateway` 顺序运行 `test-gateway.mjs`、`test-quota.mjs`、`test-transport.mjs`。覆盖真实模拟命中分布、错误分类、重试、密钥轮换与撤销、额度清理、二进制响应、SSE 首块、取消和空闲超时。此轮通过 42 + 45 + 20 项。
-- `console-smoke.py` 在浅色和深色下遍历 320、390、768、1024、1440px 的六个分区，另测矮屏弹窗、键盘、登录、复制、保存、启停、请求测试、模块下载失败和快速切换等。最新界面回归通过 63 项，并核对唯一「晨岚入江」底景位于内容之下、禁用点击、仅使用本地填充形与渐变且不造成横向溢出，卡片与端点卡不含重复山水；桌面侧栏实测 224→约 71→78px 的回弹、偏好持久化、折叠后的键盘与状态可用性，以及手机忽略折叠偏好和 `prefers-reduced-motion` 立即切换；截图和 `checks.json` 写入 `ARTIFACT_DIR`。预览路径及旧后端回退通过浏览器拦截模拟，不代表已对真实 PocketBase 实例验收。
+- `pnpm test:gateway` 顺序运行 `test-gateway.mjs`、`test-quota.mjs`、`test-transport.mjs`、`tests/admin-actions.mjs`。覆盖真实模拟命中分布、错误分类、重试、密钥轮换与撤销、额度清理、二进制响应、SSE 首块、取消和空闲超时。另测两种网关前缀的预检、停用上游后的模型列表、并发争抢同一链路时的节点与双密钥分布。传输还覆盖长对话 gzip 上传、异常编码、解压大小限制、普通 JSON 压缩协商与 SSE/二进制免转换。管理接口另测模型对话测活、异常响应、命中次数、状态不变、链路删除与并发保护。此轮通过 48 + 45 + 36 + 14 项。
+- `console-smoke.py` 在浅色和深色下遍历 320、390、768、1024、1440px 的六个分区，另测矮屏弹窗、键盘、登录、复制、保存、启停、请求测试、模块下载失败和快速切换等。另测单个/批量模型测活、停止队列、取消删除和确认后切换链路。最新界面回归通过 69 项，并核对唯一「晨岚入江」底景位于内容之下、禁用点击、仅使用本地填充形与渐变且不造成横向溢出，卡片与端点卡不含重复山水；桌面侧栏实测 224→约 71→78px 的回弹、偏好持久化、折叠后的键盘与状态可用性，以及手机忽略折叠偏好和 `prefers-reduced-motion` 立即切换；截图和 `checks.json` 写入 `ARTIFACT_DIR`。预览路径及旧后端回退通过浏览器拦截模拟，不代表已对真实 PocketBase 实例验收。
 - `pnpm build` 后本地 Wrangler 偶发热重载不完整，根路径或 `/assets/*` 会短暂返回 404。先确认 `dist/index.html` 与资源存在、核对进程后重启自己的本地 Worker，再开始测试；不要把这种 404 当作构建或源码错误，也不要在回归运行期间重建。
 - 本地 workerd 对完全静默连接可能到下一次写入才感知客户端断开。持续输出时检查取消是否传播；静默流另测空闲超时并核对上游真实断开，不把自然结束当成取消。刻意中断流时本地日志可能出现 `AbortError`。
+
+## 公网入口测速（与本地模型测试分开）
+
+在需要诊断的网络上运行。使用自有网关的 HTTPS Base URL；无密钥，只访问公开模型列表、聊天预检及 Cloudflare trace，不发起推理。默认 5 轮，可选 1–20 轮，地址族为 `auto`、4 或 6。
+
+```bash
+node tests/bench-entry.mjs https://your-domain.example/v1 7 auto
+```
+
+每轮新建 HTTP/2 连接。单位毫秒：`setup` 为 DNS、TCP 和 TLS 建连总耗时（可能复用系统 DNS 缓存）；`cold` 为含建连的模型列表首响应头，`options` 和 `warm` 是同连接的预检与模型列表首响应头。这里的冷/热描述连接，不代表 Worker 是否冷启动。只有成功轮次参与统计，出现失败会以非零退出。`warp=on` 的结果不代表本地 ISP 直连。
+
+诊断真实对话可查看响应的 `Server-Timing`：`route` 为读取路由快照之前至完成的耗时，`input` 为鉴权后等待读取、解压与解析请求体的时间，`dispatch` 为开始处理到第一次发往上游，`gateway` 为开始处理到网关返回响应；各阶段有重叠，不要相加，也不等于客户端看到第一个 token 的时间。浏览器的跨域 OPTIONS 可复用至多 7200 秒；不缓存授权结果、模型列表、对话和 SSE。
+
+生产部署时，先用 D1 只读查询结果的 `meta.served_by_primary` 和 `meta.served_by_colo` 确认主库位置。可对比 `[placement]` 下的 `mode = "smart"` 与临近主库的 `region`（二选一；例如主库为 HKG 时测试 `region = "aws:ap-east-1"`）。使用同一份 Worker 构建和相同入口，分别记录 `CF-Ray` 后缀（入口）、`CF-Placement`（执行位置）、`Server-Timing: models;dur=...`（列表处理）与客户端首字节。固定执行区域不会改变用户接入的 Cloudflare 节点。若数据库迁移或主要上游变更，重新比较再选择。
+
+## Node 客户端与长请求对照
+
+[Node 传输适配器](../clients/node/README.md)单独安装和测试，不作为 Worker 或前端依赖。先在仓库根执行 `npm --prefix clients/node ci` 和 `npm --prefix clients/node test`。
+
+按下一节启动两个隔离本地 Worker（左边为不支持 gzip 的上一版，右边为支持 gzip 的新版），用各自的 `GW_BASE` 运行 `node seed-local.mjs`。单独启动模拟上游，保持无其他请求。然后运行：
+
+```bash
+BENCH_BASES=http://127.0.0.1:18993,http://127.0.0.1:18992 UPLOAD_MBPS=4 node clients/node/bench-upload.mjs
+```
+
+脚本只接受两个独立的 127.0.0.1 模拟库，使用固定的 480 条混合语言消息，分别测量原版明文、新版明文和新版 gzip。模拟上传速率可设为 1–1000 Mbps；每组预热一次，再交替五轮。统计收到第一个含模拟文本的 SSE 事件用时，核对 18 次上游命中与结束标记。设 `BENCH_RELAY=1` 可加入通过本地 relay 的第四组，核对 gzip 上传、流式首段及结束标记，共 24 次命中。这里是明文 HTTP 回环测试，HTTP/2 协商与复用另用 HTTPS 测速的 TLS/ALPN 和连接数验证。两端先各自设定 GW_BASE 并执行 seed-local.mjs，测速期间不要并行运行会改动配置或使用同一模拟上游的测试。这不是公网速度或真实推理首 token。
 
 ## 新旧版本对照
 

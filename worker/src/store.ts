@@ -8,6 +8,7 @@ import {
   type OriginRow,
   type Settings,
 } from "./types"
+import { gatewayRead } from "./schema"
 import { normalizeBase } from "./util"
 
 export async function all<T = Record<string, unknown>>(db: D1Database, sql: string, ...args: unknown[]): Promise<T[]> {
@@ -175,25 +176,42 @@ export async function nextCounter(env: Env, key: string): Promise<number> {
 }
 
 // 一次 D1 往返读取一致的路由快照；不跨请求缓存，停用和封禁立即生效。
-export async function routingSnapshot(env: Env, withOrigins = false) {
+export async function routingSnapshot(env: Env) {
   const db = env.DB
-  const [settings, chains, nodes, origins] = await db.batch<Record<string, unknown>>([
+  const [settings, chains, nodes] = await gatewayRead(env, [
     db.prepare("SELECT * FROM settings WHERE id = 'default'"),
-    db.prepare("SELECT * FROM chains ORDER BY sort, rowid"),
+    db.prepare(`SELECT ch.*, COALESCE(c.value, 0) + 1 AS next_tick FROM chains ch
+      LEFT JOIN counters c ON c.key = 'rr:' || ch.id ORDER BY ch.sort, ch.rowid`),
     db.prepare("SELECT * FROM chain_nodes ORDER BY chain_id, position, rowid"),
-    ...(withOrigins ? [db.prepare("SELECT id, name, enabled FROM origins")] : []),
   ])
   return {
     settings: mapSettings(settings.results[0] || {}),
     chains: chains.results.map(mapChain),
     nodes: dedupeNodes(nodes.results.map(mapNode)),
-    origins: origins?.results.map(mapOrigin) ?? [],
+    nextTicks: new Map(chains.results.map(row => [String(row.id), Number(row.next_tick)])),
   }
 }
 
-// 单节点链路已确定使用哪个密钥池，可把取号合并到同一批次。多节点只为实际命中的上游取号，
-// 否则节点轮询和密钥轮询周期相同时会一直命中同一把密钥。
-export async function dispatchSnapshot(env: Env, originIds: string[], chainKey: string, settings: Settings) {
+// 公开列表不读取设置、密钥、上游地址、请求头或健康日志。
+export async function modelSnapshot(env: Env) {
+  const db = env.DB
+  const [chains, nodes, origins] = await gatewayRead(env, [
+    db.prepare("SELECT id, alias, enabled FROM chains ORDER BY sort, rowid"),
+    db.prepare("SELECT id, chain_id, origin, model, position, enabled FROM chain_nodes ORDER BY chain_id, position, rowid"),
+    db.prepare("SELECT id, name, enabled FROM origins"),
+  ])
+  return {
+    chains: chains.results.map(mapChain),
+    nodes: dedupeNodes(nodes.results.map(mapNode)),
+    origins: origins.results.map(mapOrigin),
+  }
+}
+
+// 首选上游只是提示。与取节点号、读取可用池同一事务内验证，命中时省掉单独取密钥号的 D1 往返。
+export async function dispatchSnapshot(
+  env: Env, originIds: string[], chainKey: string, settings: Settings,
+  hint?: { origin: string; tick: number },
+) {
   const pools = new Map<string, { origin: OriginRow; enabled: KeyRow[]; keyTick?: number }>()
   if (originIds.length === 0) return { pools, tick: 1 }
   if (originIds.length === 1) {
@@ -203,12 +221,23 @@ export async function dispatchSnapshot(env: Env, originIds: string[], chainKey: 
   }
   const db = env.DB
   const ids = JSON.stringify([...new Set(originIds)])
-  const [origins, keys, nodeCounter] = await db.batch<Record<string, unknown>>([
+  const rrKey = settings.routing_mode === "fallback" ? null : "rr:" + chainKey
+  const [origins, keys, nodeCounter, keyCounter] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT * FROM origins WHERE enabled = 1 AND id IN (SELECT value FROM json_each(?))").bind(ids),
     db.prepare(`SELECT k.* FROM keys k JOIN origins o ON o.id = k.origin
       WHERE k.enabled = 1 AND o.enabled = 1 AND o.id IN (SELECT value FROM json_each(?)) ORDER BY k.rowid`).bind(ids),
-    ...(settings.routing_mode === "fallback" ? [] : [db.prepare(`INSERT INTO counters (key, value) VALUES (?, 1)
-      ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value`).bind("rr:" + chainKey)]),
+    ...(rrKey ? [db.prepare(`INSERT INTO counters (key, value) VALUES (?, 1)
+      ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value`).bind(rrKey)] : []),
+    // 并发请求抢先取号、节点缺钥或上游被停用时，不得提前轮换错误的池。
+    ...(hint ? [db.prepare(`INSERT INTO counters (key, value)
+      SELECT 'rrkey:' || ?1, 1
+      WHERE EXISTS (SELECT 1 FROM keys WHERE origin = ?1 AND enabled = 1 LIMIT 1 OFFSET 1)
+        AND (?2 IS NULL OR (SELECT value FROM counters WHERE key = ?2) = ?3)
+        AND NOT EXISTS (SELECT 1 FROM json_each(?4) AS candidate WHERE NOT EXISTS (
+          SELECT 1 FROM origins o JOIN keys k ON k.origin = o.id
+          WHERE o.id = candidate.value AND o.enabled = 1 AND k.enabled = 1))
+      ON CONFLICT(key) DO UPDATE SET value = value + 1 RETURNING value`)
+      .bind(hint.origin, rrKey, hint.tick, ids)] : []),
   ])
   for (const row of origins.results) {
     const origin = mapOrigin(row)
@@ -218,7 +247,10 @@ export async function dispatchSnapshot(env: Env, originIds: string[], chainKey: 
     const key = mapKey(row)
     pools.get(key.origin)?.enabled.push(key)
   }
-  return { pools, tick: Number(nodeCounter?.results[0]?.value ?? 1) }
+  // fallback 不执行节点取号，结果数组中只会有密钥号。
+  const reserved = (rrKey ? keyCounter : nodeCounter)?.results[0]?.value
+  if (hint && reserved != null) pools.get(hint.origin)!.keyTick = Number(reserved)
+  return { pools, tick: rrKey ? Number(nodeCounter.results[0].value) : 1 }
 }
 
 // 只读当前候选上游的可用密钥。轮询指针和密钥池在同一事务中取得；单密钥无需写计数器。

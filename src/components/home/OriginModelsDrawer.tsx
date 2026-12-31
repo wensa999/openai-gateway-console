@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react"
-import { Check, Loader2, Plus, RefreshCw, Search } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Activity, Check, Loader2, Plus, RefreshCw, Search } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -11,8 +11,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { request } from "@/lib/gatewayApi"
 import { cn } from "@/lib/utils"
 import type { useHome } from "@/pages/Home/useHome"
+
+type ModelResult = { ok: boolean; elapsedMs: number; status: number; error: string }
+const BATCH_LIMIT = 20
 
 type OriginModelsDrawerProps = { p: ReturnType<typeof useHome> }
 
@@ -27,14 +31,66 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
   const [manualModels, setManualModels] = useState<string[]>([])
   const [manualDraft, setManualDraft] = useState("")
   const [search, setSearch] = useState("")
+  const [confirm, setConfirm] = useState<string[]>([])
+  const [running, setRunning] = useState("")
+  const [results, setResults] = useState(new Map<string, ModelResult>())
+  const [progress, setProgress] = useState("")
+  const active = useRef<AbortController | null>(null)
+  const confirmation = useRef<HTMLDivElement>(null)
+  useEffect(() => () => active.current?.abort(), [])
+  useEffect(() => {
+    if (confirm.length) confirmation.current?.scrollIntoView({ block: "nearest" })
+  }, [confirm])
+
+  const enabledKeys = p.keyRows.filter((row) => row.originId === originId && row.enabled)
+  const key = probe?.modelsKeyId ? enabledKeys.find((row) => row.id === probe.modelsKeyId) : enabledKeys[0]
+  const locked = Boolean(running || confirm.length || joining || p.probingId === originId)
+  const canProbe = origin?.enabled && key && !locked
+
+  const runProbes = async () => {
+    if (!key || !confirm.length || active.current) return
+    const controller = new AbortController()
+    active.current = controller
+    setConfirm([])
+    setResults((prev) => {
+      const next = new Map(prev)
+      for (const model of confirm) next.delete(model)
+      return next
+    })
+    let done = 0
+    let passed = 0
+    try {
+      for (const model of confirm) {
+        if (controller.signal.aborted) break
+        setRunning(model)
+        setProgress(`正在测活 ${done + 1}/${confirm.length} · ${model}`)
+        let result: ModelResult
+        try {
+          result = await request<ModelResult>(`/api/gw/origins/${originId}/models/probe`, {
+            method: "POST", body: JSON.stringify({ model, keyId: key.id }),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+          })
+        } catch (err) {
+          if (controller.signal.aborted) break
+          result = { ok: false, status: 0, elapsedMs: 0, error: err instanceof Error ? err.message : "测活失败" }
+        }
+        if (controller.signal.aborted) break
+        setResults((prev) => new Map(prev).set(model, result))
+        done++
+        if (result.ok) passed++
+        // 管理接口故障、密钥失效或限流时停止排队，不重复提交。
+        if (!result.status || [401, 429].includes(result.status)) break
+      }
+      setProgress(`${done === confirm.length ? "测活完成" : "测活已停止"} · ${passed} 成功 / ${done - passed} 失败${done < confirm.length ? ` / ${confirm.length - done} 未完成` : ""}`)
+    } finally {
+      active.current = null
+      setRunning("")
+    }
+  }
 
   const allModels = useMemo(() => {
-    const merged = [...(fetchedModels ?? [])]
-    for (const model of manualModels) {
-      if (!merged.includes(model)) merged.push(model)
-    }
-    return merged
-  }, [fetchedModels, manualModels])
+    return [...new Set([...(fetchedModels ?? []), ...manualModels, ...selected])]
+  }, [fetchedModels, manualModels, selected])
 
   const keyword = search.trim().toLowerCase()
   const visibleModels = keyword
@@ -85,8 +141,12 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
               type="button"
               variant="outline"
               size="sm"
-              disabled={p.probingId === originId || !origin?.enabled || !p.keyRows.some((row) => row.originId === originId && row.enabled)}
-              onClick={() => void p.probeOrigin(originId)}
+              disabled={locked || !origin?.enabled || !enabledKeys.length}
+              onClick={() => {
+                setResults(new Map())
+                setProgress("")
+                void p.probeOrigin(originId)
+              }}
             >
               {p.probingId === originId ? (
                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -114,6 +174,29 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
           ) : null}
 
           <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setConfirm(selected)}
+                disabled={!canProbe || !selected.length || selected.length > BATCH_LIMIT}>
+                <Activity /> 测活所选（{selected.length}）
+              </Button>
+              {running && <Button type="button" variant="ghost" size="sm" onClick={() => active.current?.abort()}>停止测活</Button>}
+              <span className="text-xs text-muted-foreground">仅测对话接口 · 可能计费</span>
+            </div>
+            {!origin?.enabled || !key ? (
+              <p className="text-xs text-muted-foreground">请启用上游和密钥，或重新拉取模型列表后测活。</p>
+            ) : selected.length > BATCH_LIMIT ? (
+              <p className="text-xs text-destructive">一次最多测活 {BATCH_LIMIT} 个模型，请减少选择。</p>
+            ) : null}
+            {confirm.length ? (
+              <div ref={confirmation} className="space-y-2 rounded-sm border border-primary/40 bg-primary/5 p-3 text-xs">
+                <p className="leading-relaxed">将用密钥 {key?.masked} 逐个发送 {confirm.length} 次简短对话，可能产生上游费用。不会加入链路或自动重试。</p>
+                <p className="max-h-16 overflow-y-auto break-all font-mono">{confirm.join("、")}</p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setConfirm([])}>取消测活</Button>
+                  <Button type="button" size="sm" disabled={!origin?.enabled || !key} onClick={() => void runProbes()}>确认测活</Button>
+                </div>
+              </div>
+            ) : <p role="status" className="break-all text-xs text-muted-foreground empty:hidden">{progress}</p>}
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <Input
@@ -124,7 +207,7 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
               />
             </div>
 
-            <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto rounded-sm border border-dashed border-border bg-background p-2">
+            <div className="max-h-64 divide-y divide-border overflow-y-auto rounded-sm border border-border bg-background px-2">
               {visibleModels.length === 0 ? (
                 <p className="px-1 py-2 text-xs text-muted-foreground">
                   {allModels.length === 0
@@ -134,22 +217,30 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
               ) : (
                 visibleModels.map((model) => {
                   const picked = selected.includes(model)
+                  const result = results.get(model)
                   return (
-                    <button
-                      key={model}
-                      type="button"
-                      aria-pressed={picked}
-                      onClick={() => toggleModel(model)}
-                      className={cn(
-                        "flex max-w-full items-center gap-1 break-all rounded-sm border px-2 py-1 font-mono text-xs transition-colors",
-                        picked
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "border-border bg-card text-muted-foreground hover:border-primary hover:text-primary",
-                      )}
-                    >
-                      {picked ? <Check className="h-3 w-3" /> : null}
-                      {model}
-                    </button>
+                    <div key={model} className="flex items-center gap-2 py-1.5">
+                      <div className="min-w-0 flex-1">
+                        <button type="button" aria-pressed={picked} disabled={locked} onClick={() => toggleModel(model)}
+                          className={cn("flex w-full items-center gap-2 rounded-sm px-1 py-1.5 text-left font-mono text-xs hover:text-primary",
+                            picked && "bg-primary/10 text-primary")}>
+                          <span className={cn("grid size-4 shrink-0 place-items-center rounded-sm border", picked && "border-primary")}>
+                            {picked && <Check className="size-3" />}
+                          </span>
+                          <span className="min-w-0 break-all">{model}</span>
+                        </button>
+                        {result && running !== model && (
+                          <p className={cn("break-all pl-1 text-xs", result.ok ? "text-primary" : "text-destructive")}>
+                            {result.ok ? "可用" : result.error || "测活失败"}
+                            {result.status > 0 && ` · HTTP ${result.status}`} · {result.elapsedMs}ms
+                          </p>
+                        )}
+                      </div>
+                      <Button type="button" size="sm" variant="ghost" className="shrink-0 px-2" disabled={!canProbe}
+                        aria-label={`测活模型：${model}`} onClick={() => setConfirm([model])}>
+                        {running === model ? <Loader2 className="animate-spin" /> : <Activity />} 测活
+                      </Button>
+                    </div>
                   )
                 })
               )}
@@ -158,6 +249,8 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
             <div className="flex items-center gap-2">
               <Input
                 value={manualDraft}
+                disabled={locked}
+                maxLength={200}
                 onChange={(event) => setManualDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") addManual()
@@ -165,7 +258,7 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
                 placeholder="手填模型名，回车加入"
                 className="font-mono text-xs"
               />
-              <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={addManual}>
+              <Button type="button" variant="outline" size="sm" className="shrink-0" disabled={locked} onClick={addManual}>
                 <Plus className="mr-1 h-3.5 w-3.5" />
                 添加
               </Button>
@@ -175,9 +268,9 @@ export function OriginModelsDrawer({ p }: OriginModelsDrawerProps) {
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => p.setModelDrawerOriginId("")}>
-            取消
+            {running ? "停止并关闭" : "取消"}
           </Button>
-          <Button type="button" disabled={!p.activeChainId || !selected.length || joining} onClick={() => void handleJoin()}>
+          <Button type="button" disabled={!p.activeChainId || !selected.length || locked} onClick={() => void handleJoin()}>
             {joining ? "加入中…" : `加入调用链（${selected.length}）`}
           </Button>
         </DialogFooter>

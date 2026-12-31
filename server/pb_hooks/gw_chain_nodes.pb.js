@@ -199,7 +199,12 @@ routerAdd("POST", "/api/gw_chain_nodes", function (e) {
     rec.set("fail_total", (body.fail_total === undefined || body.fail_total === null) ? 0 : Number(body.fail_total))
     rec.set("vision", !!body.vision)
     rec.set("cooldown_until", body.cooldown_until === undefined || body.cooldown_until === null ? "" : String(body.cooldown_until))
-    $app.save(rec)
+    var missing = false
+    $app.runInTransaction(function (tx) {
+      try { tx.findRecordById("gw_chains", rec.get("chain_id")) } catch (_) { missing = true; return }
+      tx.save(rec)
+    })
+    if (missing) return e.json(409, { message: "链路已删除，请刷新" })
     return e.json(200, rec.publicExport())
   } catch (err) {
     var msg = String(err && err.message || err)
@@ -229,7 +234,15 @@ routerAdd("PATCH", "/api/gw_chain_nodes/{id}", function (e) {
     if ("fail_total" in body) rec.set("fail_total", (body.fail_total === undefined || body.fail_total === null) ? 0 : Number(body.fail_total))
     if ("vision" in body) rec.set("vision", !!body.vision)
     if ("cooldown_until" in body) rec.set("cooldown_until", body.cooldown_until === undefined || body.cooldown_until === null ? "" : String(body.cooldown_until))
-    $app.save(rec)
+    var missing = false
+    $app.runInTransaction(function (tx) {
+      try {
+        tx.findRecordById("gw_chain_nodes", id)
+        tx.findRecordById("gw_chains", rec.get("chain_id"))
+      } catch (_) { missing = true; return }
+      tx.save(rec)
+    })
+    if (missing) return e.json(409, { message: "链路或节点已删除，请刷新" })
     return e.json(200, rec.publicExport())
   } catch (err) {
     var msg = String(err && err.message || err)

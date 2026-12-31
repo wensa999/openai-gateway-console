@@ -1,5 +1,6 @@
 // Local-only fixtures: node server/mock-upstream.mjs 8798; seed-local first.
 import assert from 'node:assert/strict'
+import { gzipSync } from 'node:zlib'
 const base = process.env.GW_BASE
 assert.match(base, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/)
 const admin = { 'x-admin-token': 'test-admin-dev', 'content-type': 'application/json' }
@@ -41,9 +42,43 @@ try {
   check('embeddings receives no injected stream property',!('stream' in embedding))
   const toolResponse=await (await post(echo.alias,{tools:[{type:'function',function:{name:'example',parameters:{type:'object'}}}],tool_choice:'auto'})).json()
   check('tool definitions preserved',toolResponse.tools[0].function.name==='example' && toolResponse.tool_choice==='auto')
+  check('binary responses opt out of transformations',r.headers.get('cache-control').includes('no-transform'))
+  const gzipHeaders={...auth, 'content-encoding':'gzip'}
+  const gzipPost=(data,headers=gzipHeaders,path='/v1/chat/completions')=>fetch(base+path,{method:'POST',headers,body:data,redirect:'error'})
+  const large='你好 🌏 0123456789 '.repeat(8000)
+  const compressed=gzipSync(JSON.stringify({model:echo.alias,messages:[{role:'user',content:large}],tools:toolResponse.tools}))
+  const z=await gzipPost(compressed)
+  const echoed=await z.json()
+  check('gzip preserves UTF-8 conversation and tools without forwarding content-encoding',z.status===200 &&
+      echoed.messages[0].content===large && echoed.tools[0].function.name==='example' && z.headers.get('x-request-id')!=='unexpected-encoding')
+  check('JSON eligible for edge compression but still private and never cached',z.headers.get('cache-control')==='private, no-store' &&
+      z.headers.get('vary')?.toLowerCase().includes('accept-encoding') && z.headers.get('server-timing').includes('input;dur='))
+  const nt=await post(echo.alias,{input:'ok'},'moderations')
+  check('upstream no-transform respected even on JSON',nt.ok && nt.headers.get('cache-control').includes('no-transform'));await nt.text()
+  const pre=await fetch(base+'/api/gw/v1/responses',{method:'OPTIONS'})
+  check('gzip advertised on gateway preflight',pre.status===204 && pre.headers.get('accept-encoding')?.includes('gzip') &&
+      pre.headers.get('access-control-allow-headers').includes('content-encoding'))
+  const alt=await gzipPost(compressed,{...gzipHeaders,'content-encoding':'GZip'},'/api/gw/v1/responses')
+  check('alternate prefix accepts gzip on responses',alt.ok && (await alt.json()).messages[0].content===large)
+  const beforeBad=(await hits()).echo
+  for(const [label,data,headers,status] of [
+    ['auth checked first',Buffer.from('bad'),{'content-encoding':'gzip'},401],
+    ['invalid gzip',Buffer.from('not gzip'),gzipHeaders,400],
+    ['truncated gzip',compressed.subarray(0,-9),gzipHeaders,400],
+    ['invalid JSON object',gzipSync('[]'),gzipHeaders,400],
+    ['unknown encoding',compressed,{...auth,'content-encoding':'br'},415],
+    ['stacked encodings',compressed,{...auth,'content-encoding':'gzip, gzip'},415],
+    ['inflated size limited',gzipSync(JSON.stringify({model:echo.alias,input:'x'.repeat(4*1024*1024)})),gzipHeaders,413],
+    ['encoded size limited',Buffer.alloc(4*1024*1024+1),gzipHeaders,413],
+  ]){
+    const bad=await gzipPost(data,headers)
+    check(label,bad.status===status && (await bad.json()).error.type===(status===401?'gateway_auth_error':'invalid_request_error'))
+  }
+  check('rejected input never called upstream',(await hits()).echo===beforeBad)
   const stream=await fixture('streamslow')
   const started=performance.now()
-  const sr=await post(stream.alias,{stream:true})
+  const sr=await gzipPost(gzipSync(JSON.stringify({model:stream.alias,stream:true,messages:[{role:'user',content:large}]})))
+  check('compressed upload retains SSE response',sr.ok && sr.headers.get('content-type').includes('text/event-stream'))
   const reader=sr.body.getReader()
   const first=await reader.read()
   const firstMs=performance.now()-started

@@ -9,6 +9,7 @@ import {
   keysOfOrigin,
   listKeys,
   listNodes,
+  modelSnapshot,
   nextCounter,
   originPool,
   routingSnapshot,
@@ -16,6 +17,8 @@ import {
 } from "./store"
 import type { ChainRow, Env, KeyRow, NodeRow, OriginRow, Settings } from "./types"
 import { handleQuota, inspectFirstEvent } from "./quota"
+import { modelName, probeBody, probeError } from "../../server/pb_hooks/model-probe.cjs"
+import { readGatewayJson } from "./transport"
 import {
   CORS_HEADERS,
   clip,
@@ -205,7 +208,7 @@ function nodeHealthScore(node: NodeRow, now: number): number {
 }
 
 /** 加权轮询：按 weight 在 [1, total] 上取一个槽位，权重高的被选中的次数多 */
-function weightedOrder(nodes: NodeRow[], tick: number): NodeRow[] {
+function weightedOrder(nodes: NodeRow[], tick: number, now: number): NodeRow[] {
   const weights = nodes.map((n) => Math.max(1, n.weight || 1))
   const total = weights.reduce((sum, w) => sum + w, 0)
   if (total <= 0) return nodes.slice()
@@ -219,7 +222,6 @@ function weightedOrder(nodes: NodeRow[], tick: number): NodeRow[] {
       break
     }
   }
-  const now = nowMs()
   const rest = nodes.filter((_, i) => i !== chosen).sort((a, b) => nodeHealthScore(a, now) - nodeHealthScore(b, now))
   return [nodes[chosen], ...rest]
 }
@@ -237,9 +239,9 @@ async function orderNodesForAttempt(
   settings: Settings,
   chainKey: string,
   reservedTick?: number,
+  now = nowMs(),
 ): Promise<NodeRow[]> {
   if (nodes.length <= 1) return nodes.slice()
-  const now = nowMs()
   const mode = settings.routing_mode || "health_rr"
   const ready: NodeRow[] = []
   const cooling: NodeRow[] = []
@@ -248,7 +250,7 @@ async function orderNodesForAttempt(
   if (mode === "fallback" || ready.length < 2) return ready.concat(cooling)
 
   const tick = reservedTick ?? await nextCounter(env, "rr:" + (chainKey || "auto"))
-  if (mode === "weighted") return weightedOrder(ready, tick).concat(cooling)
+  if (mode === "weighted") return weightedOrder(ready, tick, now).concat(cooling)
 
   // 先分组后取模：一个冷却或降分节点不应让它的下一个邻居获得双倍流量。
   const rotate = (group: NodeRow[]) => {
@@ -439,6 +441,7 @@ export async function handleGateway(
 
     request.signal.throwIfAborted()
     const snapshot = await routingSnapshot(env)
+    const routeMs = nowMs() - startedAt
     const settings = snapshot.settings
     if (settings.gateway_key) {
       const auth = request.headers.get("authorization") || ""
@@ -449,12 +452,12 @@ export async function handleGateway(
       }
     }
 
-    const input: unknown = await request.json().catch(() => null)
-    if (!input || typeof input !== "object" || Array.isArray(input)) {
-      const message = "请求体必须是有效的 JSON 对象"
-      return json({ error: { message, type: "invalid_request_error" }, message }, 400)
-    }
-    const body = input as Record<string, unknown>
+    // Authenticate before inflating anything; invalid bodies never advance routing counters.
+    const inputStart = nowMs()
+    const body = await readGatewayJson(request)
+    if (body instanceof Response) return body
+    const inputMs = nowMs() - inputStart
+    request.signal.throwIfAborted()
 
     const requested = String(body.model || "").trim()
     const chainParam = String(body.chain_id || url.searchParams.get("chain_id") || "")
@@ -480,15 +483,24 @@ export async function handleGateway(
       }
     }
     const chainKey = chain?.id || requested || "auto"
-    const dispatch = await dispatchSnapshot(env, eligible.map((node) => node.origin), chainKey, settings)
+    // 预测和实际排序共用一个时间点，避免 D1 往返期间恰好跨过冷却截止时间。
+    const orderTime = nowMs()
+    const order = async (list: NodeRow[], tick: number) => {
+      const ordered = await orderNodesForAttempt(env, list, settings, chainKey, tick, orderTime)
+      if (startIndex >= 0) {
+        const index = ordered.findIndex((node) => node.model === requested && parseMs(node.cooldown_until) <= orderTime)
+        if (index > 0) ordered.unshift(...ordered.splice(index, 1))
+      }
+      return ordered
+    }
+    const nextTick = settings.routing_mode === "fallback" ? 1 : snapshot.nextTicks.get(chainKey) ?? 1
+    const predicted = settings.key_rotation && eligible.length > 1 ? await order(eligible, nextTick) : null
+    const hint = predicted ? { origin: predicted[0].origin, tick: nextTick } : undefined
+    const dispatch = await dispatchSnapshot(env, eligible.map((node) => node.origin), chainKey, settings, hint)
     const available = eligible.filter((node) => dispatch.pools.has(node.origin))
     const withKeys = available.filter((node) => dispatch.pools.get(node.origin)?.enabled.length)
-    const attemptNodes = await orderNodesForAttempt(env, withKeys, settings, chainKey, dispatch.tick)
-    // 显式指定模型时，轮询只决定备选顺序；不绕过停用、封禁、缺钥、视觉限制或冷却。
-    if (startIndex >= 0) {
-      const index = attemptNodes.findIndex((node) => node.model === requested && parseMs(node.cooldown_until) <= nowMs())
-      if (index > 0) attemptNodes.unshift(...attemptNodes.splice(index, 1))
-    }
+    const attemptNodes = predicted && dispatch.tick === nextTick && withKeys.length === eligible.length
+      ? predicted : await order(withKeys, dispatch.tick)
     // Resolve uploaded media once per request, not once per failing provider.
     const basePayload = { ...body }
     delete basePayload.model
@@ -538,6 +550,8 @@ export async function handleGateway(
       // Reserve only for an origin actually used. Reserving unused pools skews
       // key rotation when node round-robin and key pool sizes share a divisor.
       const tick = pool.keyTick ?? (settings.key_rotation && enabled.length > 1 ? await nextCounter(env, "rrkey:" + origin.id) : 1)
+      // 同池的后续模型各取一次号，不复用已经消耗的首选密钥号。
+      pool.keyTick = undefined
       const originName = origin.name || "未知上游"
       const nodeModel = node.model
 
@@ -674,15 +688,20 @@ export async function handleGateway(
               error: "",
             })
 
+            // Allow edge compression only on buffered JSON. Never buffer SSE or transform media.
+            const allowCompression = !sseBody && !binaryBody &&
+              /^application\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i.test(contentType) &&
+              !/\bno-transform\b/i.test(response?.headers.get("cache-control") || "")
             const headers = new Headers({
               "content-type": contentType || "application/json; charset=utf-8",
-              "cache-control": "no-store, no-transform",
+              "cache-control": allowCompression ? "private, no-store" : "no-store, no-transform",
               "x-content-type-options": "nosniff",
               ...CORS_HEADERS,
             })
             for (const [name, value] of response?.headers || []) {
               if (/^(x-request-id|request-id|retry-after|content-disposition|x-ratelimit-[a-z-]+)$/.test(name)) headers.set(name, value)
             }
+            if (allowCompression) headers.set("vary", "Accept-Encoding")
             if (sseBody) headers.set("x-accel-buffering", "no")
             const relayBody = sseBody || binaryBody
             successResponse = new Response(statusCode === 204 || statusCode === 205 ? null
@@ -787,7 +806,7 @@ export async function handleGateway(
     if (okFlag && successResponse) {
       const headers = new Headers(successResponse.headers)
       headers.set("x-gateway-attempts", String(attempts))
-      headers.set("server-timing", `dispatch;dur=${firstDispatchMs}, gateway;dur=${totalMs}`)
+      headers.set("server-timing", `dispatch;dur=${firstDispatchMs}, gateway;dur=${totalMs}, route;dur=${routeMs}, input;dur=${inputMs}`)
       // HTTP 头不能直接容纳中文名称；普通 ASCII 值保持原格式。
       if (okNodeLabel) headers.set("x-gateway-node", /[^\x20-\x7e]/.test(okNodeLabel) ? encodeURI(okNodeLabel) : okNodeLabel)
       return new Response(successResponse.body, { status: successResponse.status, headers })
@@ -855,7 +874,8 @@ export async function handleGateway(
 
 export async function handleModels(env: Env): Promise<Response> {
   try {
-    const { chains, nodes, origins } = await routingSnapshot(env, true)
+    const start = nowMs()
+    const { chains, nodes, origins } = await modelSnapshot(env)
     const originName: Record<string, string> = {}
     const originEnabled: Record<string, boolean> = {}
     for (const o of origins) {
@@ -883,7 +903,7 @@ export async function handleModels(env: Env): Promise<Response> {
       seen[node.model] = true
       data.push({ id: node.model, object: "model", created: 0, owned_by: originName[node.origin] || "upstream" })
     }
-    return json({ object: "list", data })
+    return json({ object: "list", data }, 200, { "server-timing": `models;dur=${nowMs() - start}` })
   } catch (outerErr) {
     const message = String((outerErr as Error)?.message || outerErr)
     return fail(500, message)
@@ -1249,6 +1269,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
 
     const keyResults: ProbeKeyResult[] = []
     let models: string[] = []
+    let modelsKeyId = ""
     let okCount = 0
     let failedCount = 0
     let fastestMs = 0
@@ -1303,7 +1324,10 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
         okCount++
         if (!firstStatus) firstStatus = statusCode
         if (!fastestMs || elapsedMs < fastestMs) fastestMs = elapsedMs
-        if (!models.length && keyModels.length) models = keyModels
+        if (!models.length && keyModels.length) {
+          models = keyModels
+          modelsKeyId = keyRec.id
+        }
         if (keyRec.fail_count > 0) await run(env.DB, "UPDATE keys SET fail_count = 0 WHERE id = ?", keyRec.id)
       } else {
         failedCount++
@@ -1328,6 +1352,7 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
       status: firstStatus,
       elapsedMs: fastestMs,
       modelCount: models.length,
+      modelsKeyId,
       models,
       modelsNote,
       error: okCount > 0 ? "" : totalKeys ? "所有测活的密钥都不通" : "该上游没有启用的密钥",
@@ -1339,6 +1364,52 @@ export async function probeOrigin(env: Env, originId: string): Promise<Response>
     const message = String((outerErr as Error)?.message || outerErr)
     return fail(500, message, { error: "probe_failed", fingerprint: "gw-probe" })
   }
+}
+
+/** 管理台手动测活：只测指定上游的一把启用密钥，不调度、重试、记账或清理额度。 */
+export async function probeModel(env: Env, originId: string, request: Request): Promise<Response> {
+  const input = await request.json<{ model?: unknown; keyId?: unknown }>().catch(() => null)
+  const model = modelName(input?.model)
+  if (!model) return fail(400, "请输入有效模型名（最多 200 字符）")
+  const origin = await getOrigin(env, originId)
+  if (!origin) return fail(404, "上游不存在")
+  if (!origin.enabled) return fail(409, "上游已停用")
+  const keys = await keysOfOrigin(env, originId, true)
+  const key = input?.keyId ? keys.find((row) => row.id === input.keyId) : keys[0]
+  if (!key?.key) return fail(409, "测活密钥不可用，请刷新上游配置")
+
+  const start = nowMs()
+  const timeout = AbortSignal.timeout(Math.min(20, Math.max(1, origin.timeout_sec)) * 1000)
+  const signal = AbortSignal.any([request.signal, timeout])
+  let status = 0
+  let error: string
+  try {
+    const res = await fetch(normalizeBase(origin.base_url) + "/chat/completions", {
+      method: "POST", headers: headersOf(origin, key.key), body: probeBody(model), redirect: "manual", signal,
+    })
+    status = res.status
+    let raw = ""
+    if (res.ok && res.body) {
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let size = 0
+      for (;;) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        size += chunk.value.byteLength
+        if (size > 65536) {
+          await reader.cancel()
+          return json({ ok: false, status, elapsedMs: nowMs() - start, error: "测活响应过大" })
+        }
+        raw += decoder.decode(chunk.value, { stream: true })
+      }
+      raw += decoder.decode()
+    } else await res.body?.cancel()
+    error = probeError(status, raw)
+  } catch {
+    error = timeout.aborted ? "测活超时" : "连接上游失败"
+  }
+  return json({ ok: !error, status, elapsedMs: nowMs() - start, error })
 }
 
 export async function probeNode(env: Env, nodeId: string): Promise<Response> {

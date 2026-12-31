@@ -1,0 +1,26 @@
+﻿LLM Fast | Windows x64 本机中转
+
+1. 完整解压 llm-fast.zip，双击 start.cmd。已包含 Node.js，不需要单独安装或运行 npm。
+2. 等窗口出现 Ready，在同一台电脑的原生客户端设置 OpenAI Base URL：
+
+   http://127.0.0.1:18931/v1
+
+   保留原 API Key 和模型名，无需在中转窗口输入任何密钥。不要把 /v1 写两次。
+3. 运行期间保留这个窗口。按 Ctrl+C 停止；如有批处理确认提示，按 Y 回车。
+   要恢复直连，把客户端 Base URL 设回 https://llm.ws6.us.ci/v1 。
+
+测速（可选）
+双击 speedtest.cmd，无需先启动中转。它使用独立临时端口，不改变已有客户端。
+只向公开接口发送 OPTIONS 和 10 次模型列表 GET，不带密钥、不调用模型。
+Fresh = 每轮新建连接；Reuse = 同一实例复用；数值为响应头耗时中位数，越低越好。
+请同时看 OK 成功数、Protocol 协商结果和 reconnects 重连次数。非模型首字速度。
+
+使用范围
+仅监听本机 127.0.0.1:18931，目标固定为 https://llm.ws6.us.ci/v1。
+不修改系统代理、DNS 或 WARP，不记录密钥或对话。支持模型列表、JSON POST、SSE、二进制响应。
+不支持浏览器跨站、multipart 文件上传、管理接口或只能使用 HTTPS 地址的客户端。
+HTTP/2 不可用时回落 HTTP/1.1。预热确认后才尝试压缩较长的定长 JSON；预热失败可明文上传。
+中转本身不重放聊天请求；客户端自己的自动重试是另一项设置。如需关闭，请在客户端设置。
+端口占用时请检查是否已经启动，别将密钥发往身份不明的本机服务。需要网络才能访问网关。
+
+运行时许可：runtime/LICENSE；Undici 许可：node_modules/undici/LICENSE 及 lib 下各许可文件。

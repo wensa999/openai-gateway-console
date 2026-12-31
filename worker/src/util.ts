@@ -162,7 +162,9 @@ export async function inlineMedia<T>(
   env: { BUCKET?: R2Bucket; PUBLIC_UPLOAD_BASE?: string },
   depth = 0,
 ): Promise<T> {
-  if (depth > 8) return value
+  // With neither upload backend configured, even a matching URL is a no-op.
+  // Skip the asynchronous walk over long message histories and tool schemas.
+  if (depth > 8 || (!env.BUCKET && !env.PUBLIC_UPLOAD_BASE)) return value
   if (typeof value === "string") {
     if (value.indexOf("/gw_uploads/") < 0) return value
     const name = uploadNameOf(value)

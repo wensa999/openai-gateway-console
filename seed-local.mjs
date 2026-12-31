@@ -33,11 +33,18 @@ if (status !== 200 || !Array.isArray(state.origins) || !Array.isArray(state.chai
     ((state.origins.length || state.chains.length || state.keys.length || state.settings.gateway_key) &&
       state.settings.gateway_key !== "sk-gw-test-key")) throw new Error("当前不是空库或模拟测试库，未清理配置")
 
-// 清掉旧配置
+// 先建新链路，再清理旧链路，保证重置种子期间不会触发最后一条链路保护。
+const chain = await api("POST", "/api/gw_chains", { name: "默认链路", alias: "auto", sort: 0, enabled: true })
+const chainId = chain.data?.id
+if (!chainId) throw new Error("无法创建测试链路")
 for (const coll of ["gw_chain_nodes", "gw_keys", "gw_chains", "gw_origins"]) {
   const list = await api("GET", "/api/" + coll + "?perPage=200")
   const items = (list.data && (list.data.items || list.data)) || []
-  for (const item of items) await api("DELETE", "/api/" + coll + "/" + item.id)
+  for (const item of items) {
+    if (coll === "gw_chains" && item.id === chainId) continue
+    const deleted = await api("DELETE", "/api/" + coll + "/" + item.id)
+    if (deleted.status !== 200) throw new Error("清理测试数据失败：" + coll)
+  }
 }
 
 const origins = [
@@ -76,8 +83,6 @@ for (let i = 0; i < origins.length; i++) {
 }
 console.log("origins:", JSON.stringify(originId))
 
-const chain = await api("POST", "/api/gw_chains", { name: "默认链路", alias: "", sort: 0, enabled: true })
-const chainId = chain.data && (chain.data.id || (chain.data.data && chain.data.data.id))
 console.log("chain:", chainId)
 
 async function addNode(name, model, position, weight = 1) {

@@ -15,7 +15,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test:gateway": "node test-gateway.mjs && node test-quota.mjs && node test-transport.mjs",
+    "test:gateway": "node test-gateway.mjs && node test-quota.mjs && node test-transport.mjs && node tests/admin-actions.mjs",
     "bench:gateway": "node bench-gateway.mjs",
     "deploy": "npx --yes wrangler@4 deploy"
   },

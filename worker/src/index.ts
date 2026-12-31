@@ -18,6 +18,7 @@ import {
   handleModels,
   handleTest,
   handleUpload,
+  probeModel,
   probeNode,
   probeOrigin,
   serveUpload,
@@ -54,12 +55,22 @@ export default {
     if (path === "/__pb") path = "/"
     else if (path.startsWith("/__pb/")) path = path.slice(5)
 
+    const apiPath = path.startsWith("/api/gw/v1/")
+      ? path.slice("/api/gw/v1/".length)
+      : path.startsWith("/v1/") ? path.slice("/v1/".length) : ""
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS })
+      // 仅允许浏览器复用网关预检结果；授权和实际响应仍逐请求处理。
+      const headers = apiPath ? {
+        ...CORS_HEADERS,
+        "access-control-max-age": "7200",
+        "access-control-allow-headers": CORS_HEADERS["access-control-allow-headers"] + ", content-encoding",
+        "accept-encoding": "gzip, identity",
+      } : CORS_HEADERS
+      return new Response(null, { status: 204, headers })
     }
 
-    // 一键部署：D1 是空库，第一个业务请求到达时自动建表
-    if (path.startsWith("/api/") || path.startsWith("/v1/")) {
+    // /v1 的只读快照在 gatewayRead 内检查版本；管理接口仍先迁移再读写。
+    if (!apiPath && (path.startsWith("/api/") || path.startsWith("/v1/"))) {
       try {
         await ensureSchema(env)
       } catch (err) {
@@ -103,11 +114,6 @@ export default {
       }
 
       // 网关（两种前缀都支持）
-      const apiPath = path.startsWith("/api/gw/v1/")
-        ? path.slice("/api/gw/v1/".length)
-        : path.startsWith("/v1/")
-          ? path.slice("/v1/".length)
-          : ""
       if (apiPath) {
         if (request.method === "GET" && apiPath === "models") return await handleModels(env)
         if (request.method === "POST") return await handleGateway(request, env, ctx, apiPath, url)
@@ -148,6 +154,8 @@ export default {
           if (sub === "logs/clear" && request.method === "POST") return await clearLogs(env)
           const probeMatch = sub.match(/^origins\/([^/]+)\/probe$/)
           if (probeMatch && request.method === "POST") return await probeOrigin(env, probeMatch[1])
+          const modelProbeMatch = sub.match(/^origins\/([^/]+)\/models\/probe$/)
+          if (modelProbeMatch && request.method === "POST") return await probeModel(env, modelProbeMatch[1], request)
           const nodeProbeMatch = sub.match(/^nodes\/([^/]+)\/probe$/)
           if (nodeProbeMatch && request.method === "POST") return await probeNode(env, nodeProbeMatch[1])
           return fail(404, "接口不存在")
@@ -159,7 +167,7 @@ export default {
           if (request.method === "GET" && !id) return await collectionList(collection, env, url)
           if (request.method === "POST" && !id) return await collectionCreate(collection, request, env)
           if (id && request.method === "PATCH") return await collectionUpdate(collection, id, request, env)
-          if (id && request.method === "DELETE") return await collectionDelete(collection, id, env)
+          if (id && request.method === "DELETE") return await collectionDelete(collection, id, env, url.searchParams.get("expected_nodes"))
           if (id && request.method === "GET") {
             const list = await collectionList(collection, env, url)
             return list

@@ -586,7 +586,13 @@ export async function collectionCreate(name: string, request: Request, env: Env)
       args.push(1)
     }
     const placeholders = cols.map(() => "?").join(", ")
-    await run(env.DB, `INSERT INTO ${meta.table} (${cols.join(", ")}) VALUES (${placeholders})`, ...args)
+    const insert = `INSERT INTO ${meta.table} (${cols.join(", ")})`
+    if (name === "gw_chain_nodes") {
+      // 与删除并发时也必须在写入的同一条语句中检查父链路。
+      const result = await env.DB.prepare(`${insert} SELECT ${placeholders} WHERE EXISTS (SELECT 1 FROM chains WHERE id = ?)`)
+        .bind(...args, String(body.chain_id)).run()
+      if (!result.meta.changes) return fail(409, "链路已删除，请刷新")
+    } else await run(env.DB, `${insert} VALUES (${placeholders})`, ...args)
     const row = await first(env.DB, `SELECT * FROM ${meta.table} WHERE id = ?`, id)
     return json(serialize(name, row || {}))
   } catch (outerErr) {
@@ -610,7 +616,12 @@ export async function collectionUpdate(name: string, id: string, request: Reques
     }
     if (!sets.length) return json(serialize(name, (await first(env.DB, `SELECT * FROM ${meta.table} WHERE id = ?`, id)) || {}))
     args.push(id)
-    await run(env.DB, `UPDATE ${meta.table} SET ${sets.join(", ")} WHERE id = ?`, ...args)
+    const update = `UPDATE ${meta.table} SET ${sets.join(", ")} WHERE id = ?`
+    if (name === "gw_chain_nodes" && "chain_id" in body) {
+      const result = await env.DB.prepare(update + " AND EXISTS (SELECT 1 FROM chains WHERE id = ?)")
+        .bind(...args, String(body.chain_id)).run()
+      if (!result.meta.changes) return fail(409, "链路或节点已删除，请刷新")
+    } else await run(env.DB, update, ...args)
     const row = await first(env.DB, `SELECT * FROM ${meta.table} WHERE id = ?`, id)
     if (!row) return fail(404, "记录不存在")
     return json(serialize(name, row))
@@ -619,19 +630,39 @@ export async function collectionUpdate(name: string, id: string, request: Reques
   }
 }
 
-export async function collectionDelete(name: string, id: string, env: Env): Promise<Response> {
+/** 在同一 D1 事务内检查、固化按位置生成的别名、删除并清理。并发删除不能删空链路。 */
+async function deleteChain(db: D1Database, id: string, expected: string | null) {
+  if (expected !== null && !/^\d{1,9}$/.test(expected)) return fail(400, "节点数量无效")
+  const count = expected === null ? -1 : Number(expected)
+  const guard = `EXISTS (SELECT 1 FROM chains WHERE id = ?1)
+    AND EXISTS (SELECT 1 FROM chains WHERE id <> ?1)
+    AND (?2 = -1 OR ?2 = (SELECT count(*) FROM chain_nodes WHERE chain_id = ?1))`
+  const [before, , deleted, nodes] = await db.batch([
+    db.prepare("SELECT id FROM chains WHERE id = ?").bind(id),
+    db.prepare(`WITH ranked AS (SELECT id, row_number() OVER (ORDER BY sort, rowid) AS n FROM chains)
+      UPDATE chains SET alias = (SELECT CASE WHEN n = 1 THEN 'auto' ELSE 'chain-' || n END
+        FROM ranked WHERE ranked.id = chains.id)
+      WHERE alias = '' AND id <> ?1 AND ${guard}`).bind(id, count),
+    db.prepare(`DELETE FROM chains WHERE id = ?1 AND ${guard}`).bind(id, count),
+    db.prepare("DELETE FROM chain_nodes WHERE chain_id = ?1 AND NOT EXISTS (SELECT 1 FROM chains WHERE id = ?1)").bind(id),
+    db.prepare("DELETE FROM counters WHERE key = 'rr:' || ?1 AND NOT EXISTS (SELECT 1 FROM chains WHERE id = ?1)").bind(id),
+  ])
+  if (!before.results.length) return fail(404, "链路不存在，请刷新")
+  if (!deleted.meta.changes) return fail(409, "至少保留一条链路，且节点数量须与确认时一致，请刷新后重试")
+  return json({ ok: true, deletedNodes: nodes.meta.changes })
+}
+
+export async function collectionDelete(name: string, id: string, env: Env, expected: string | null): Promise<Response> {
   const meta = TABLES[name]
   if (!meta || name === "gw_logs") return fail(404, "未知集合")
   try {
     const db = env.DB
+    if (name === "gw_chains") return await deleteChain(db, id, expected)
     const deletes: D1PreparedStatement[] = []
     if (name === "gw_origins") {
       deletes.push(db.prepare("DELETE FROM keys WHERE origin = ?").bind(id),
         db.prepare("DELETE FROM chain_nodes WHERE origin = ?").bind(id),
         db.prepare("DELETE FROM counters WHERE key = ?").bind("rrkey:" + id))
-    } else if (name === "gw_chains") {
-      deletes.push(db.prepare("DELETE FROM chain_nodes WHERE chain_id = ?").bind(id),
-        db.prepare("DELETE FROM counters WHERE key = ?").bind("rr:" + id))
     }
     deletes.push(db.prepare(`DELETE FROM ${meta.table} WHERE id = ?`).bind(id))
     await db.batch(deletes)

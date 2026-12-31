@@ -1197,6 +1197,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
 
     var keyResults = []
     var models = []
+    var modelsKeyId = ""
     var modelsNote = ""
     var okCount = 0
     var failedCount = 0
@@ -1253,7 +1254,10 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
         okCount++
         if (!firstStatus) firstStatus = statusCode
         if (!fastestMs || elapsedMs < fastestMs) fastestMs = elapsedMs
-        if (!models.length && keyModels.length) models = keyModels
+        if (!models.length && keyModels.length) {
+          models = keyModels
+          modelsKeyId = String(keyRec.id)
+        }
         // 测活通过 = 这把钥匙是好的：失败计数归零
         if ((Number(keyRec.get("fail_count")) || 0) > 0) {
           keyRec.set("fail_count", 0)
@@ -1281,6 +1285,7 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
       status: firstStatus,
       elapsedMs: fastestMs,
       modelCount: models.length,
+      modelsKeyId: modelsKeyId,
       models: models,
       modelsNote: modelsNote,
       error: okCount > 0 ? "" : (totalKeys ? "所有测活的密钥都不通" : "该上游没有启用的密钥"),
@@ -1293,6 +1298,40 @@ routerAdd("POST", "/api/gw/origins/{id}/probe", function (e) {
     try { $app.logger().error("gw probe failed", "err", outerMsg) } catch (_) {}
     return e.json(500, { error: "probe_failed", message: outerMsg, fingerprint: outerMsg.substring(0, 80) })
   }
+})
+
+// 对话测活不经过业务链路，也不更新密钥、节点或轮询状态。
+routerAdd("POST", "/api/gw/origins/{id}/models/probe", function (e) {
+  var probe = require(__hooks + "/model-probe.cjs")
+  var input = e.requestInfo().body || {}
+  var model = probe.modelName(input.model)
+  if (!model) return e.json(400, { message: "请输入有效模型名（最多 200 字符）" })
+  var id = e.request.pathValue("id")
+  var origin
+  try { origin = $app.findRecordById("gw_origins", id) } catch (_) { return e.json(404, { message: "上游不存在" }) }
+  if (!origin.get("enabled")) return e.json(409, { message: "上游已停用" })
+  var filter = "origin = {:origin} && enabled = true"
+  var params = { origin: id }
+  if (input.keyId) { filter += " && id = {:key}"; params.key = String(input.keyId) }
+  var key = $app.findRecordsByFilter("gw_keys", filter, "id", 1, 0, params)[0]
+  if (!key || !key.get("key")) return e.json(409, { message: "测活密钥不可用，请刷新上游配置" })
+  var headers = { "content-type": "application/json", "user-agent": "curl/8.5.0" }
+  var custom = origin.get("headers") || {}
+  for (var name in custom) headers[name.toLowerCase()] = String(custom[name])
+  headers.authorization = "Bearer " + key.get("key")
+  var start = Date.now()
+  var status = 0
+  var error
+  try {
+    var reply = $http.send({
+      url: String(origin.get("base_url")).replace(/\/+$/, "") + "/chat/completions",
+      method: "POST", headers: headers, body: probe.probeBody(model),
+      timeout: Math.min(20, Math.max(1, Number(origin.get("timeout_sec")) || 20)),
+    })
+    status = reply.statusCode
+    error = probe.probeError(status, String(reply.raw || ""))
+  } catch (_) { error = "连接上游失败或超时" }
+  return e.json(200, { ok: !error, status: status, elapsedMs: Date.now() - start, error: error })
 })
 
 // ---------------- POST /api/gw/nodes/{id}/probe（单节点测活） ----------------

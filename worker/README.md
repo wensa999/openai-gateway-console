@@ -15,6 +15,8 @@
 - **路由快照**：`POST /v1/*` 通过 D1 批量读取设置、链路和节点，再读取候选上游及密钥。配置、密钥与健康状态不跨请求缓存。保留 `/api/gw/v1`、`/__pb` 前缀及旧管理接口。
 - **密钥轮询**：按入池顺序与 D1 原子计数器轮换。单节点把取号和密钥池查询合批，多节点只为实际选中的多密钥上游取号，避免节点轮询和密钥轮询相互干扰。关闭轮询时从首选密钥开始。
 - **额度清理**：`origins.auto_remove_exhausted`（迁移版本 2，默认 `0`）。管理接口 `PATCH /api/gw_origins/{id}` 接受布尔值 `true` / `false`。只有开启时才对明确的额度错误执行有条件删除，语句中复查上游开关、地址、密钥原值、启用状态。`server/pb_hooks/quota.cjs` 是两套后端共用的判定规则，构建 Worker 时需要保留该文件。正常限流不删，网关日志的 `quotaEvents` 只记录掩码和处理结果。
+- **模型对话测活**：管理接口 `POST /api/gw/origins/{id}/models/probe` 接受 `{ model, keyId? }`，只调用选定上游一次，响应为 `{ ok, status, elapsedMs, error }`；不回传上游正文、不触发额度清理。构建也需要保留 `server/pb_hooks/model-probe.cjs`。
+- **删除链路**：管理接口 `DELETE /api/gw_chains/{id}?expected_nodes=N` 在同一 D1 批处理中校验节点数、保护最后一条链路、保留隐式别名、清理所属节点和轮询游标。未提供节点数的旧调用仍受最后一条保护。
 - **密钥复制**：`POST /api/gw/keys/{id}/copy` 校验管理口令，浏览器跨域请求被拒绝。只返回所选密钥，响应 `private, no-store`。列表与普通 CRUD 响应不含上游密钥明文，导出配置包含明文。
 - **管理台**：已登录的根入口与静态资源并行加载一次 `GET /api/gw/dashboard`，返回配置、当前链路节点和实时状态。`?live=1&chain_id=…` 只取动态信息；游标的 `enabled` 表示上游开关，`keyCount` 表示自身启用的密钥数。`gw_migrations` 记录已完成的迁移。
 - **节点调度**：跳过停用、封禁、缺钥和不符合图片能力的节点，冷却节点最后兜底。`health_rr` 在同一健康分组内轮询，`round_robin` 轮询正常节点，`weighted` 按权重分配首选机会，`fallback` 按链路顺序尝试。直接指定可用且未冷却的具体模型时优先用它。策略对所有链路生效。

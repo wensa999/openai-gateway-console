@@ -180,11 +180,29 @@ routerAdd("DELETE", "/api/gw_chains/{id}", function (e) {
   try {
     var id = e.request.pathValue("id")
     if (!id) return e.json(400, { error: "id_required" })
-    var rec = null
-    try { rec = $app.findRecordById("gw_chains", id) } catch (_) { rec = null }
-    if (!rec) return e.json(404, { error: "not_found" })
-    $app.delete(rec)
-    return e.json(200, { ok: true })
+    var expected = (e.requestInfo().query || {}).expected_nodes
+    if (expected != null && !/^\d{1,9}$/.test(String(expected))) return e.json(400, { message: "节点数量无效" })
+    var status = 200
+    var deletedNodes = 0
+    $app.runInTransaction(function (tx) {
+      var chains = tx.findRecordsByFilter("gw_chains", "", "sort", 0, 0)
+      var target = chains.find(function (row) { return row.id === id })
+      if (!target) { status = 404; return }
+      var nodes = tx.findRecordsByFilter("gw_chain_nodes", "chain_id = {:id}", "", 0, 0, { id: id })
+      if (chains.length < 2 || (expected != null && nodes.length !== Number(expected))) { status = 409; return }
+      chains.forEach(function (chain, i) {
+        if (chain.id !== id && !chain.get("alias")) {
+          chain.set("alias", i === 0 ? "auto" : "chain-" + (i + 1))
+          tx.save(chain)
+        }
+      })
+      nodes.forEach(function (node) { tx.delete(node) })
+      deletedNodes = nodes.length
+      tx.delete(target)
+    })
+    if (status === 404) return e.json(404, { message: "链路不存在，请刷新" })
+    if (status === 409) return e.json(409, { message: "至少保留一条链路，且节点数量须与确认时一致，请刷新后重试" })
+    return e.json(200, { ok: true, deletedNodes: deletedNodes })
   } catch (err) {
     var msg = String(err && err.message || err)
     return e.json(500, { error: "delete_failed", message: msg, fingerprint: msg.substring(0, 80) })

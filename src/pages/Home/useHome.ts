@@ -151,6 +151,7 @@ export type ProbeResult = {
   status: number
   elapsedMs: number
   modelCount: number
+  modelsKeyId?: string
   models: string[]
   modelsNote: string
   error: string
@@ -1002,7 +1003,7 @@ export function useHome(initial: Dashboard | null) {
       try {
         const created = await request<ChainRow>("/api/gw_chains", {
           method: "POST",
-          body: JSON.stringify({ name: trimmed, alias, sort: chains.length, enabled: true }),
+          body: JSON.stringify({ name: trimmed, alias, sort: Math.max(-1, ...chains.map((row) => row.sort)) + 1, enabled: true }),
         })
         setChains((prev) => [...prev, { ...created, alias: created.alias || alias }])
         setActiveChainId(created.id)
@@ -1013,6 +1014,24 @@ export function useHome(initial: Dashboard | null) {
     },
     [chains, flash, setActiveChainId],
   )
+
+  const deleteChain = useCallback(async (id: string, expectedNodes: number) => {
+    if (id !== chainRef.current || chains.length < 2 || refreshing.current) {
+      throw new Error("链路已变化或正在刷新，请重新确认")
+    }
+    try {
+      await request(`/api/gw_chains/${id}?expected_nodes=${expectedNodes}`, { method: "DELETE" })
+    } catch (err) {
+      // 网络中断时结果可能已提交；重新读取而不重发删除请求。
+      await refreshAll()
+      throw err
+    }
+    const next = chains.find((row) => row.id !== id)!
+    setChains((rows) => rows.map((row, i) => ({ ...row, alias: chainAlias(row, i) })).filter((row) => row.id !== id))
+    if (chainRef.current === id) setActiveChainId(next.id)
+    await refreshAll()
+    flash("ok", "链路已删除")
+  }, [chains, refreshAll, flash, setActiveChainId])
 
   const updateChainAlias = useCallback(
     async (chainId: string, rawAlias: string) => {
@@ -1471,6 +1490,7 @@ export function useHome(initial: Dashboard | null) {
     probeOrigin,
     probeNode,
     createChain,
+    deleteChain,
     updateChainAlias,
     addNode,
     addNodesFromModels,

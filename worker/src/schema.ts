@@ -98,6 +98,7 @@ let schemaReady: Promise<void> | null = null
 
 // 结构或清理逻辑变更时递增。已升级的库，每个新 isolate 只需一次版本查询。
 const SCHEMA_VERSION = 2
+const VERSION_SQL = "SELECT COALESCE(MAX(version), 0) AS version FROM gw_migrations"
 
 const COLUMN_PATCHES = [
   "ALTER TABLE origins ADD COLUMN auto_remove_exhausted INTEGER NOT NULL DEFAULT 0",
@@ -180,7 +181,7 @@ async function migrate(env: Env): Promise<void> {
   const db = env.DB
   let previous = 0
   try {
-    previous = Number(await db.prepare("SELECT COALESCE(MAX(version), 0) AS version FROM gw_migrations").first("version"))
+    previous = Number(await db.prepare(VERSION_SQL).first("version"))
     if (previous >= SCHEMA_VERSION) return
   } catch (err) {
     if (!/no such table: (main\.)?gw_migrations/i.test(String(err))) throw err
@@ -206,6 +207,25 @@ async function migrate(env: Env): Promise<void> {
   }
   if (previous < 1) await dedupeChainNodes(env)
   await db.prepare("INSERT OR IGNORE INTO gw_migrations (version) VALUES (?)").bind(SCHEMA_VERSION).run()
+}
+
+// 网关的第一批只读查询顺带检查版本，冷 isolate 也不必先单独往返 D1。
+// 只有首次建库/升级才重读；不能在这里放计数器或其他有副作用的语句。
+export async function gatewayRead(env: Env, statements: D1PreparedStatement[]) {
+  const db = env.DB
+  if (!schemaReady) {
+    try {
+      const [version, ...rows] = await db.batch<Record<string, unknown>>([db.prepare(VERSION_SQL), ...statements])
+      if (Number(version.results[0]?.version) >= SCHEMA_VERSION) {
+        schemaReady ??= Promise.resolve()
+        return rows
+      }
+    } catch (err) {
+      if (!/no such (table|column):/i.test(String(err))) throw err
+    }
+  }
+  await ensureSchema(env)
+  return db.batch<Record<string, unknown>>(statements)
 }
 
 export function ensureSchema(env: Env): Promise<void> {

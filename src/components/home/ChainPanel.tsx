@@ -4,6 +4,7 @@ import { Activity, ArrowDown, ArrowUp, GripVertical, Loader2, Plus, Settings2, T
 import { PanelCard } from "@/components/home/PanelCard"
 import { SettingNumber } from "./SettingNumber"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import type { NodeState, useHome } from "@/pages/Home/useHome"
@@ -76,6 +77,23 @@ export function ChainPanel({ p }: ChainPanelProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [open, setOpen] = useState(true)
   const [probeOpenId, setProbeOpenId] = useState("")
+  const [pending, setPending] = useState<{ id: string; name: string; alias: string; count: number; next: string } | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState("")
+  const nextChain = p.chains.find((chain) => chain.id !== p.activeChainId)
+
+  const confirmDelete = async () => {
+    if (!pending || deleting) return
+    setDeleting(true)
+    try {
+      await p.deleteChain(pending.id, pending.count)
+      setPending(null)
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "删除失败，请刷新重试")
+    } finally {
+      setDeleting(false)
+    }
+  }
   const orderedNodes = [...p.nodes].sort((a, b) => a.position - b.position)
 
   return (
@@ -106,9 +124,9 @@ export function ChainPanel({ p }: ChainPanelProps) {
         }
       >
         <div className={cn(!open && "hidden")}>
-        <div className="mb-3 flex items-center gap-2">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
           <select value={p.activeChainId} onChange={(event) => p.setActiveChainId(event.target.value)}
-            aria-label="选择链路" disabled={p.loading} className="h-9 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-[13px] font-medium">
+            aria-label="选择链路" disabled={p.loading || deleting} className="h-9 min-w-0 flex-1 basis-28 rounded-md border border-input bg-card px-2 text-[13px] font-medium">
             {p.chains.map((chain) => <option key={chain.id} value={chain.id}>{chain.name}</option>)}
           </select>
           <Button
@@ -116,12 +134,46 @@ export function ChainPanel({ p }: ChainPanelProps) {
             variant="outline"
             size="sm"
             className="h-8 shrink-0"
-            onClick={() => void p.createChain(`链路 ${p.chains.length + 1}`)}
+            disabled={p.loading || deleting}
+            onClick={() => {
+              let index = p.chains.length + 1
+              while (p.chains.some((row) => row.name === `链路 ${index}`)) index++
+              void p.createChain(`链路 ${index}`)
+            }}
           >
             <Plus className="mr-1 h-3.5 w-3.5" />
             新建链路
           </Button>
+          <Button type="button" variant="ghost" size="sm" className="shrink-0 text-destructive hover:text-destructive"
+            disabled={!p.activeChain || !nextChain || p.loading || deleting}
+            title={nextChain ? "删除当前链路" : "至少保留一条链路，请先新建链路"}
+            onClick={() => {
+              if (!p.activeChain || !nextChain) return
+              setDeleteError("")
+              setPending({ id: p.activeChain.id, name: p.activeChain.name, alias: p.activeAlias, count: p.nodes.length, next: nextChain.name })
+            }}>
+            <Trash2 /> 删除链路
+          </Button>
         </div>
+        {!nextChain && p.activeChain && <p className="mb-3 text-xs text-muted-foreground">至少保留一条链路。如需删除，请先新建链路。</p>}
+        <Dialog open={!!pending} onOpenChange={(value) => { if (!value && !deleting) setPending(null) }}>
+          <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>删除当前链路？</DialogTitle>
+              <DialogDescription className="break-all leading-relaxed">
+                将永久删除「{pending?.name}」（别名 {pending?.alias}）及其 {pending?.count} 个节点。此操作不可撤销。
+              </DialogDescription>
+            </DialogHeader>
+            <p className="break-all text-sm leading-relaxed">上游、密钥和历史日志都会保留。删除后切换到「{pending?.next}」。</p>
+            {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={deleting} onClick={() => setPending(null)}>{deleteError ? "关闭提示" : "取消"}</Button>
+              <Button type="button" variant="destructive" disabled={deleting || !!deleteError} onClick={() => void confirmDelete()}>
+                {deleting && <Loader2 className="animate-spin" />}确认删除
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <div className="mb-3 space-y-1 rounded-sm border border-border bg-background px-2.5 py-2">
           <div className="flex items-center gap-2">
